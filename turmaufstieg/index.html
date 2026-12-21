@@ -321,18 +321,13 @@ function drawArmors() {
     spr(ARMS.map(s => glitch ? s.replace(/\S/g, ch => Math.random() > fade ? '#%&@'[Math.floor(Math.random() * 4)] : ch) : s), bx, by, z,
       (c, j, i) => c === '^' ? K.red : c === '@' ? (ap.awake ? K.blood : 0x2a2e34) : c === '*' ? K.gold : c === '#' && j > 7 ? K.steelD : K.steel, flip);
     if (ap.awake && ap.ph === 1 && (Math.floor(time * 10) & 1)) text2('!', bx, by - ARMS.length - 2, K.blood, z + 1);
-    // Schwert: unten abgestellt / erhoben / Stich entlang der Treppe
-    const sx0 = bx + dir * 12, tip = ap.len > 0.01;
-    if (!tip) {
-      const up = ap.ph === 1, y0 = Math.round(by) - (up ? 9 : 1);
-      for (let i = 0; i < 12; i++) put(sx0, y0 + (up ? -i : -i + 0), '|', K.steel, z + 1);
-      put(sx0 - 1, y0 - (up ? 0 : 11), '-', K.gold, z + 1); put(sx0 + 1, y0 - (up ? 0 : 11), '-', K.gold, z + 1); put(sx0, y0 - (up ? 0 : 11) - 1, 'o', K.gold, z + 1);
-    } else {
-      for (let u = 0; u <= ap.len; u += 0.007) {
-        const r = ARM_R + (RM - ARM_R) * Math.min(1, u / 0.08); proj(ar.a - u, r, hS(ar.a) + 7);
-        const zz = SZ > 0 ? SZ + 40 : SZ + .4, last = u + 0.007 > ap.len;
-        put(SX, SY, last ? '<' : u < .02 ? '+' : '=', u < .02 ? K.gold : K.steel, zz); put(SX, SY + 1, last ? '{' : '-', K.steelD, zz);
-      }
+    // Schwert folgt immer der Treppen-Spirale: tief = abgestellt, schräg hoch = Warnung, waagrecht = Stich
+    const wind = ap.ph === 1 ? Math.min(1, ap.p * 3) : 0, L = ap.len > 0.01 ? ap.len : ap.ph === 1 ? .05 + .17 * wind : .07;
+    for (let u = 0; u <= L; u += 0.007) {
+      const r = ARM_R + (RM - ARM_R) * Math.min(1, u / 0.08), lift = ap.ph === 1 ? 55 * u * wind : ap.len > 0.01 ? 0 : 3 * u * 10;
+      proj(ar.a - u, r, hS(ar.a) + 7 + lift);
+      const zz = SZ > 0 ? SZ + 40 : SZ + .4, last = u + 0.007 > L, ch = ap.ph === 1 && !last ? '/' : last ? '<' : u < .02 ? '+' : '=';
+      put(SX, SY, ch, u < .02 ? K.gold : ap.ph === 2 ? 0xffffff : K.steel, zz); if (ap.ph === 2) put(SX, SY + 1, last ? '{' : '-', K.steelD, zz);
     }
   }
 }
