@@ -394,7 +394,7 @@ function drawParticles() {
   ctx.globalAlpha = 1;
 }
 // ───────────────────────── Eingabe ─────────────────────────
-let dragging = false, lastX = 0, moves = [], vKey = 0;
+let dragging = false, lastX = 0, moves = [], vKey = 0, pend = 0, relV = 0;
 let btns = [];   // klickbare Felder in 48-Spalten-Koordinaten, jedes Bild neu gesetzt
 function menu() {
   if (state !== 'title') best = Math.max(best, steps()), localStorage.setItem(BEST_KEY, best);
@@ -410,9 +410,9 @@ cv.addEventListener('pointerdown', e => {
 cv.addEventListener('pointermove', e => {
   if (!dragging) return;
   const evs = e.getCoalescedEvents ? e.getCoalescedEvents() : [e];
-  for (const q of (evs.length ? evs : [e])) { moves.push([q.timeStamp, Math.abs(q.clientX - lastX)]); lastX = q.clientX; }
+  for (const q of (evs.length ? evs : [e])) { const dx = q.clientX - lastX; moves.push([q.timeStamp, dx]); if (dx > 0) pend += dx / CW / RM; lastX = q.clientX; }
 });
-const up = () => { dragging = false; moves = []; };
+const up = () => { if (dragging) { const v = swipeSpeed(); if (v > .6) relV = v; } dragging = false; moves = []; pend = 0; };
 cv.addEventListener('pointerup', up); cv.addEventListener('pointercancel', up); cv.addEventListener('lostpointercapture', up);
 cv.addEventListener('contextmenu', e => e.preventDefault());
 // Wischtempo = zurückgelegte Strecke der letzten 150 ms (maus-/touch-unabhängig), in rad/s der Laufbahn
@@ -420,7 +420,7 @@ function swipeSpeed() {
   if (!dragging) return 0;
   const now = performance.now(); while (moves.length && now - moves[0][0] > 150) moves.shift();
   let px = 0; for (const m of moves) px += m[1];
-  return px / (cv.clientWidth / COLS) / 0.15 / RM;
+  return px / (cv.clientWidth / COLS) / 0.15 / RM;   // vorzeichenbehaftet: rechts = vorwärts, links = bremsen
 }
 addEventListener('keydown', e => { if (e.code === 'Escape' || e.code === 'KeyM') { if (state !== 'title') menu(); return; } if (e.code === 'ArrowRight' || e.code === 'ArrowLeft' || e.code === 'Space') { vKey = 1.5; if (state !== 'play' && !e.repeat) { if (state === 'title' || overT > 1) start(); } e.preventDefault(); } });
 addEventListener('keyup', e => { if (e.code === 'ArrowRight' || e.code === 'ArrowLeft' || e.code === 'Space') vKey = 0; });
@@ -440,11 +440,13 @@ function hurt(msg) {
 function update(dt) {
   time += dt; flash = Math.max(0, flash - dt); shake = Math.max(0, shake - dt); invuln = Math.max(0, invuln - dt);
   if (state === 'over') { overT += dt; spd *= Math.exp(-dt * 4); } else {
-    const want = clamp(Math.max(BASE, swipeSpeed(), vKey), BASE, VMAX);
-    spd += (want - spd) * Math.min(1, dt * (want > spd ? 9 : 3));
+    const v = swipeSpeed(), brake = dragging && v < -.5;
+    let want = clamp(Math.max(BASE, v, vKey), BASE, VMAX); if (brake) want = BASE * .2;
+    if (relV) { spd = Math.max(spd, Math.min(VMAX * 1.15, relV * 1.1)); relV = 0; }   // Schub beim Loslassen, klingt über das normale Nachführen ab
+    spd += (want - spd) * Math.min(1, dt * (brake ? 14 : want > spd ? 9 : 3));
   }
   const sp = state === 'title' ? BASE : spd;
-  if (kb > 0) { const d = Math.min(kb, 3 * dt); kb -= d; phi -= d; } else phi += sp * dt;
+  if (kb > 0) { const d = Math.min(kb, 3 * dt); kb -= d; phi -= d; pend = 0; } else if (dragging && state === 'play' && pend > 1e-4) { const t = Math.min(pend * Math.min(1, dt * 30), VMAX * 1.4 * dt); phi += Math.max(t, BASE * dt); pend -= t; } else { phi += sp * dt; if (!dragging) pend = 0; }
   ph = hS(phi); maxPhi = Math.max(maxPhi, phi); wc += sp * RM * dt / 14;
   if (state === 'title') return;
 
