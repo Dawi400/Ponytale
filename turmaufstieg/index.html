@@ -292,14 +292,13 @@ function drawDecor() {
 
 // ───────────────────────── Armor-Logik ─────────────────────────
 const LM = 0.5, ARM_R = 22;   // Reichweite des Stichs (rad) und Standort an der Säule
-function armorPhase(ar) { // len = aktuelle Speerlänge in rad; phase 0 ruht, 1 ausholen, 2 Stich
-  const t = ar.ct % ar.cyc;
-  if (!ar.on) return { len: 0, ph: 0, awake: 0 };
+function armorPhase(ar) { // len = aktuelle Speerlänge in rad; ph 1 ausholen (1 s Vorwarnung), ph 2 Stich; danach erledigt
+  const t = ar.ct;
+  if (!ar.on || t >= 1.6) return { len: 0, ph: 0, awake: 0 };
   if (t < 1.0) return { len: 0, ph: 1, awake: 1, p: t };
-  if (t < 1.12) return { len: LM * (t - 1.0) / .12, ph: 2, awake: 1 };
-  if (t < 1.37) return { len: LM, ph: 2, awake: 1 };
-  if (t < 1.62) return { len: LM * (1 - (t - 1.37) / .25), ph: 2, awake: 1 };
-  return { len: 0, ph: 0, awake: 1 };
+  if (t < 1.1) return { len: LM * (t - 1.0) / .1, ph: 2, awake: 1 };
+  if (t < 1.35) return { len: LM, ph: 2, awake: 1 };
+  return { len: LM * (1 - (t - 1.35) / .25), ph: 2, awake: 1 };
 }
 const pRect = () => ({ x0: CX - PW, x1: CX + PW, y0: FY - 12, y1: FY - 1 });
 const hit = (a, b) => a.x0 < b.x1 && a.x1 > b.x0 && a.y0 < b.y1 && a.y1 > b.y0;
@@ -308,7 +307,7 @@ function drawArmors() {
   for (const ar of armors) {
     proj(ar.a, ARM_R, hS(ar.a)); if (SX < -30 || SX > COLS + 30) continue;
     const fr = Math.cos(ar.a - phi) >= 0, flip = !fr, dir = flip ? 1 : -1, z = SZ + .6, ap = ar.ap;
-    const fade = ar.amb ? clamp(ar.on ? ar.ct / .7 : 0, 0, 1) : 1;
+    const fade = ar.amb ? clamp(ar.vt / .6, 0, 1) : 1;
     if (fade <= 0) continue;
     const bx = SX, by = SY, glitch = fade < 1;
     // Stichzone auf dem Boden: zeigt, wohin der Speer reicht
@@ -376,7 +375,15 @@ function drawPlayer() {
 
 // ───────────────────────── Eingabe ─────────────────────────
 let dragging = false, lastX = 0, moves = [], vKey = 0;
+let btns = [];   // klickbare Felder in 48-Spalten-Koordinaten, jedes Bild neu gesetzt
+function menu() {
+  if (state !== 'title') best = Math.max(best, steps()), localStorage.setItem(BEST_KEY, best);
+  state = 'title'; phi = 0; ph = hS(0); maxPhi = 0; spd = BASE; lives = 3; invuln = 0; kb = 0; barrels = []; armors = []; parts = []; pops = [];
+}
 cv.addEventListener('pointerdown', e => {
+  const r = cv.getBoundingClientRect(), OVS = COLS / 48, px = (e.clientX - r.left) / (r.width / 48), py = (e.clientY - r.top) / (OVS * CH);
+  const b = btns.find(q => px >= q.x0 && px <= q.x1 && py >= q.y0 && py <= q.y1);
+  if (b) { b.act(); return; }
   cv.setPointerCapture(e.pointerId); dragging = true; lastX = e.clientX; moves = [];
   if (state === 'title' || (state === 'over' && overT > 1)) start();
 });
@@ -395,7 +402,7 @@ function swipeSpeed() {
   let px = 0; for (const m of moves) px += m[1];
   return px / (cv.clientWidth / COLS) / 0.15 / RM;
 }
-addEventListener('keydown', e => { if (e.code === 'ArrowRight' || e.code === 'ArrowLeft' || e.code === 'Space') { vKey = 1.5; if (state !== 'play' && !e.repeat) { if (state === 'title' || overT > 1) start(); } e.preventDefault(); } });
+addEventListener('keydown', e => { if (e.code === 'Escape' || e.code === 'KeyM') { if (state !== 'title') menu(); return; } if (e.code === 'ArrowRight' || e.code === 'ArrowLeft' || e.code === 'Space') { vKey = 1.5; if (state !== 'play' && !e.repeat) { if (state === 'title' || overT > 1) start(); } e.preventDefault(); } });
 addEventListener('keyup', e => { if (e.code === 'ArrowRight' || e.code === 'ArrowLeft' || e.code === 'Space') vKey = 0; });
 
 function start() {
@@ -431,7 +438,7 @@ function update(dt) {
       nextB = Math.max(1.8, 4.6 - lv * .35) + Math.random() * 1.8;
     }
     while (phi + 5.6 > armA) {
-      armors.push({ n: nArm++, a: (Math.round(armA / STEPA) + .5) * STEPA, amb: Math.random() < .45, on: false, ct: 0, cyc: Math.max(2.8, 3.6 - lv * .1) + Math.random() * .3, wake: 1.15 + Math.random() * .35, ap: { len: 0, ph: 0, awake: 0 } });
+      armors.push({ n: nArm++, a: (Math.round(armA / STEPA) + .5) * STEPA, amb: Math.random() < .4, on: false, ct: 0, vt: 0, wake: 1.3 + Math.random() * .1, ap: { len: 0, ph: 0, awake: 0 } });
       armA += Math.max(2.2, 3.4 - lv * .15) + Math.random() * 2.2;
     }
   }
@@ -442,6 +449,7 @@ function update(dt) {
   barrels = barrels.filter(b => b.a > phi - 2.8);
   armors = armors.filter(a => a.a > phi - 2.8);
   for (const ar of armors) {
+    if (ar.amb && ar.a - phi < 2.0) ar.vt += dt;
     if (!ar.on && ar.a - phi < ar.wake) ar.on = true;
     if (ar.on) ar.ct += dt;
     ar.ap = armorPhase(ar);
@@ -451,7 +459,7 @@ function update(dt) {
       if (!b.front || b.sx == null) continue;
       if (hit(pr, { x0: b.sx - 6, x1: b.sx + 6, y0: b.sy - 9, y1: b.sy + 1 })) { hurt('AUA! FASS!'); break; }
     }
-    for (const ar of armors) if (ar.ap.len > 0.02 && (!ar.amb || ar.ct > .7) && phi >= ar.a - ar.ap.len - 0.05 && phi <= ar.a + 0.12) { hurt('AUA! STICH!'); break; }
+    for (const ar of armors) if (ar.ap.len > 0.02 && phi >= ar.a - ar.ap.len - 0.05 && phi <= ar.a + 0.12) { hurt('AUA! STICH!'); break; }
   }
   for (const m of motes) { m.x += m.vx * dt; m.y += m.vy * dt; if (m.y < -2) { m.y = ROWS + 2; m.x = Math.random() * COLS; } if (m.x < 0) m.x += COLS; if (m.x >= COLS) m.x -= COLS; }
   for (const p of parts) { p.l -= dt; p.x += p.vx * dt; p.y += p.vy * dt; }
@@ -470,6 +478,8 @@ function overlayText() {
   const OVS = COLS / 48, FY2 = Math.floor(FY / OVS), R2 = Math.floor(ROWS / OVS);
   text(Array(Math.max(0, lives)).fill('\u2665').join(' '), 2, 1, K.blood);
   const sc = String(steps()).padStart(4, '0') + ' STUFEN'; text(sc, 48 - sc.length - 2, 1, K.text);
+  btns = [];
+  if (state === 'play') { text('[ MENUE ]', 20, 1, K.dim); btns.push({ x0: 17, x1: 31, y0: 0, y1: 3, act: menu }); }
   const bar = Math.round(clamp((spd - BASE) / (VMAX - BASE), 0, 1) * 10);
   text('TEMPO [' + '|'.repeat(bar) + '.'.repeat(10 - bar) + ']', 2, R2 - 2, bar > 6 ? K.fireH : K.dim);
   for (const p of pops) ctext(p.s, Math.round(p.y), K.blood);
@@ -478,8 +488,8 @@ function overlayText() {
   const heroT = (x, y, t) => tsp([' o ', ' |\\', (Math.floor(t * 6) & 1) ? '/ \\' : ' | '], x, y, HC.G);
   // Hinweise im Spiel (nur bei den ersten Fässern/Rüstungen)
   if (state === 'play') {
-    const b = barrels.find(q => q.n < 3 && q.a > phi - .2 && q.a - phi < 2.2), ar = armors.find(q => q.n < 3 && q.on && q.a > phi - .3 && q.a - phi < 1.4);
-    if (ar) { box(4, 4, 45, 6); ctext('RUESTUNG! Rote Flaeche = Stichzone.', 5, K.blood); ctext('Erst NACH dem Stich hindurch rennen!', 6, K.text); }
+    const b = barrels.find(q => q.n < 3 && q.a > phi - .2 && q.a - phi < 2.2), ar = armors.find(q => q.n < 3 && q.a > phi - .3 && q.a - phi < 1.9 && q.ct < 1.7);
+    if (ar) { box(4, 4, 45, 6); ctext('RUESTUNG! Rote Flaeche = Stichzone.', 5, K.blood); ctext('Nicht hetzen: erst NACH dem Stich rein!', 6, K.text); }
     else if (b) { box(4, 4, 45, 6); ctext('FASS! Wenn es HOCH in der Luft ist,', 5, K.woodL); ctext('laufe unter ihm durch (Schatten = Landung)', 6, K.text); }
   }
   if (state === 'title') {
@@ -515,11 +525,11 @@ function overlayText() {
     if (Math.floor(time * 2) & 1) ctext('[ KLICKEN ZUM START ]', 45, K.fireH);
   }
   if (state === 'over') {
-    box(5, FY2 - 17, 44, FY2 - 6); frame(FY2 - 17, FY2 - 6, K.blood);
+    box(5, FY2 - 17, 44, FY2 - 2); frame(FY2 - 17, FY2 - 2, K.blood);
     ctext('D U   B I S T', FY2 - 15, K.dim); ctext('G E F A L L E N', FY2 - 13, K.blood);
     ctext(steps() + ' Stufen erklommen', FY2 - 11, K.text);
     ctext('Rekord: ' + best, FY2 - 9, steps() >= best ? K.gold : K.dim);
-    if (overT > 1 && (Math.floor(time * 2) & 1)) ctext('[ NOCHMAL ]', FY2 - 7, K.fireH);
+    if (overT > 1) { ctext('[ NOCHMAL ]', FY2 - 7, (Math.floor(time * 2) & 1) ? K.fireH : K.text); ctext('[ MENUE ]', FY2 - 4, K.dim); btns.push({ x0: 16, x1: 33, y0: FY2 - 5, y1: FY2 - 2.5, act: menu }); }
   }
 }
 
