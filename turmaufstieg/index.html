@@ -20,7 +20,7 @@ const STEPN = 20, STEPA = TAU / STEPN, STEPH = 3.6;       // 20 Stufen je Umdreh
 const RP = 15, R0 = 14, R = 42, RM = 29, RW = 53;      // Säule, Stufe innen/außen, Laufbahn, Mauer
 const TILT = 0.3;                                          // leichte Draufsicht
 const BASE = 0.45, VMAX = 2.1;                             // rad/s: Grundtempo / max. Wischtempo
-const PW = 3;                                            // halbe Breite der Spieler-Hitbox
+const PW = 4;                                            // halbe Breite der Spieler-Hitbox
 const BEST_KEY = 'turm_best';
 
 // ───────────────────────── Farben ─────────────────────────
@@ -112,26 +112,111 @@ function spr(art, cx, by, z, colOf, flip) {
     if (flip) { c = FL[c] || c; put(x0 + w - 1 - i, y0 + j, c, col, z); } else put(x0 + i, y0 + j, c, col, z);
   }
 }
-const PUP = [
-  '         ,^^^^.         ',
-  '       ,^/#####\\        ',
-  '     ,^^ |######\\       ',
-  '    ^^   |##@@@==|]     ',
-  '         |######/       ',
-  '          \\####/        ',
-  '       __/=-==-=\\__     ',
-  '     %%|/*=======*\\|    ',
-  '    %%%|[#==||==#]|=]   ',
-  '   %%%%| |#=====#| |=]  ',
-  '    %%%%\\|#=*=*=#|/ \'   ',
+// ── Waldläuferin: prozedural animierte ASCII-Figur (blickt nach rechts) ──
+const HW = 40, HH = 34, HX = 16, HGR = 30;   // Gitter, Körpermitte, Bodenzeile
+const HC = { g: 0x5fb07a, h: 0x95e0a6, s: 0xeec3a0, k: 0x1b1e22, G: 0x3f9150, H: 0x72c47a, w: 0xefeadf, W: 0xffffff, b: 0x9c6a38, d: 0x6a5d52, m: 0xc4ccd5, K: 0x6b5744, B: 0xb07c34, e: 0x6fd0e0 };
+const T_ART = [
+  '  ,vYvVvYv,   ',
+  ' /VvVYwwvVvv\\ ',
+  '|vVYwUUUUwvVY|',
+  ' \\wUuUuUuUUw/ ',
+  ' |UuU\\uUuUu|  ',
+  ' [bbbbmbbbb]  ',
+  ' /UuUuUuUuU\\  ',
+  '/UuUuUuUuUuU\\ ',
 ];
-const PLEG = [
-  ['        /##\\  /#\\      ', '       /##/    \\#\\     ', '      /##/      \\#\\    ', '     [##]        [#]   ', '    _[##]_      _[#]_  '],
-  ['         |##||##|      ', '         |##||##|      ', '         |##||##|      ', '         |##||##|      ', '        _[##][##]_     '],
-  ['         |##|\\#\\       ', '         |##| \\#\\      ', '        /##/   |#|     ', '       [##]    [#]     ', '      _[##]_  _[#]_    '],
-  ['         |##||##|      ', '         |##||##|      ', '         |##||##|      ', '         |##||##|      ', '        _[##][##]_     '],
+const T_MSK = [
+  '  GGGGGGGG    ',
+  ' GHGHwwGHGGG  ',
+  'GHGHwwwwwwGHG ',
+  ' wwwwwwwwwww  ',
+  ' wwwwbwwwwww  ',
+  ' bbbbmbbbbb   ',
+  ' wwwwwwwwww   ',
+  'wwwwwwwwwwww  ',
 ];
-const pCol = (c, j) => c === '^' || c === '%' ? K.red : c === '*' ? K.gold : c === '@' ? 0x15181c : c === ':' ? K.steelD : j >= 11 ? (c === '#' ? K.steelD : K.boot) : c === '#' ? (j > 5 ? K.steelD : K.steel) : K.steel;
+const H_ART = [
+  '   ,%@%%%,    ',
+  '  /%%@%%%%%\\  ',
+  ' <%%%%%%%%%%) ',
+  '<<%%%%%%%@:.  ',
+  '  %%%%%%%.o:| ',
+  '   \\%%%%,._>  ',
+  '     \\_|:|/   ',
+];
+const H_SKIN = (j, i) => (j >= 3 && i >= 9) || (j === 5 && i >= 8) || j === 6 || (j === 3 && i < 2) || (j === 2 && i === 1);
+
+function hero(time, ph, s, blink) {
+  const G = Array.from({ length: HH }, () => Array(HW).fill(null));
+  const P = (x, y, c, col) => { x = Math.round(x); y = Math.round(y); if (x >= 0 && y >= 0 && x < HW && y < HH) G[y][x] = [c, col]; };
+  const slope = (dx, dy) => { const a = Math.abs(dy) * 1.85, b = Math.abs(dx); return a > b * 2.4 ? '|' : a < b * 0.4 ? '-' : (dx * dy > 0 ? '\\' : '/'); };
+  const line = (x0, y0, x1, y1, wid, colE, colF, fill) => {
+    const n = Math.max(2, Math.ceil(Math.max(Math.abs(x1 - x0), Math.abs(y1 - y0)) * 2));
+    for (let i = 0; i <= n; i++) {
+      const t = i / n, x = x0 + (x1 - x0) * t, y = y0 + (y1 - y0) * t, c = slope(x1 - x0, y1 - y0);
+      for (let k = 0; k < wid; k++) P(x + k, y, k === 0 || k === wid - 1 ? c : fill, k === 0 || k === wid - 1 ? colE : colF);
+    }
+  };
+  const TAU2 = Math.PI * 2, lean = 0.07 + 0.13 * s, bob = Math.round((0.6 + 1.4 * s) * (0.5 - 0.5 * Math.cos(2 * TAU2 * ph)));
+  const sh = row => Math.round(lean * (16 - row));        // Vorwärtsneigung je Zeile
+  const blit = (art, msk, ox, oy, cfn) => art.forEach((l, j) => { for (let i = 0; i < l.length; i++) if (l[i] !== ' ') { const y = oy + j - bob; P(ox + i + sh(y), y, l[i], cfn(msk[j][i])); } });
+
+  // Bogen auf dem Rücken
+  for (let j = 0; j < 17; j++) { const y = 2 + j - bob, x = 4 + (16 - j) * 0.45 + sh(y) * 0.6; P(x, y, j % 6 === 3 ? '(' : '/', HC.B); }
+  
+  // Umhang (flattert, je schneller desto weiter nach hinten)
+  for (let i = 0; i < 15; i++) {
+    const y = 9 + i - bob, wC = Math.max(2, Math.round(6 - i * 0.28)), amp = (1.0 + 3.2 * s) * (i / 14);
+    const xc = 12 - i * (0.3 + 0.45 * s) - amp * Math.sin(time * 8 - i * 0.6) + sh(y);
+    for (let k = 0; k < wC; k++) {
+      const c = i > 11 && k === 0 ? '<' : 'vVwYyv'[(i + k * 2) % 6];
+      P(xc + k, y, c, (i + k) % 3 ? HC.G : HC.H);
+    }
+  }
+  // Schwertscheide/Griff an der Hüfte hinten
+  const sw = Math.sin(time * 7) * s;
+  line(HX - 1, 16 - bob, HX - 7, 21 - bob + sw * 2, 1, HC.d, HC.d, '|');
+  P(HX - 1, 16 - bob, "=", HC.m); P(HX, 16 - bob, "-", HC.m); P(HX + 1, 16 - bob, "[", HC.m);
+
+  // Beine
+  const hipY = 17 - bob, A = 3.5 + 4.5 * s, LA = 2 + 3 * s;
+  const leg = (i, dark) => {
+    const f = ph + i * 0.5, sn = Math.sin(TAU2 * f), cs = Math.cos(TAU2 * f), lift = Math.max(0, cs) * LA;
+    const hx = HX + 1 + lean * 6, fx = HX + 1 + A * sn, fy = HGR - lift;
+    const kx = (hx + fx) / 2 + 2 + lift * 0.5 + s, ky = (hipY + fy - 4) / 2 - lift * 0.1;
+    const m = c => dark ? (((c >> 16 & 255) * .62) << 16 | ((c >> 8 & 255) * .62) << 8 | ((c & 255) * .62)) | 0 : c;
+    line(hx - 2, hipY, kx - 2, ky, 4, m(HC.d), m(HC.d), ':');
+    // Knieschoner
+    P(kx - 2, ky - 1, '(', m(HC.w)); P(kx - 1, ky - 1, 'O', m(HC.W)); P(kx, ky - 1, ')', m(HC.w)); P(kx - 2, ky, '\\', m(HC.m)); P(kx - 1, ky, '_', m(HC.w)); P(kx, ky, '/', m(HC.m));
+    line(kx - 1, ky + 1, fx, fy - 5, 3, m(HC.w), m(HC.m), ':');
+    // Stiefel: hoher Schaft, Spitze nach vorne
+    for (let y = fy - 5; y <= fy; y++) { P(fx - 1, y, y === fy - 5 ? '/' : '|', m(HC.K)); P(fx, y, '#', m(HC.K)); P(fx + 1, y, y === fy - 5 ? '\\' : '|', m(HC.K)); }
+    P(fx + 2, fy, '_', m(HC.K)); P(fx + 3, fy, '>', m(HC.K)); P(fx - 2, fy, '_', m(HC.K));
+  };
+  leg(0, true);
+  // ferner Arm
+  const arm = (i, dark) => {
+    const f = ph + i * 0.5 + 0.5, sw2 = Math.sin(TAU2 * f) * (2.2 + 2.6 * s);
+    const sx = HX - 1 + sh(11), sy = 11 - bob, ex = sx + sw2 * 0.6, ey = sy + 4, hx = sx + sw2 * 1.1 + 0.5, hy = sy + 8 - Math.abs(sw2) * 0.12;
+    const m = c => dark ? (((c >> 16 & 255) * .6) << 16 | ((c >> 8 & 255) * .6) << 8 | ((c & 255) * .6)) | 0 : c;
+    line(sx, sy, ex, ey, 2, m(HC.G), m(HC.G), 'v');
+    line(ex, ey + 1, hx, hy, 2, m(HC.d), m(HC.b), '=');
+    P(hx, hy + 1, 'o', m(HC.s));
+  };
+  arm(0, true);
+  leg(1, false);
+  // Rumpf + Kopf
+  blit(T_ART, T_MSK, HX - 6, 9, c => HC[c] || HC.w);
+  const hb = Math.sin(time * 6.5) > .85 ? 1 : 0;
+  H_ART.forEach((l, j) => { for (let i = 0; i < l.length; i++) if (l[i] !== ' ') { const y = 2 + j - bob; P(HX - 4 + i + sh(y), y, l[i], H_SKIN(j, i) ? (l[i] === 'o' ? HC.k : HC.s) : (i + j) % 3 ? HC.g : HC.h); } });
+  // Zöpfe (schwingen)
+  for (let j = 0; j < 6; j++) { const y = 8 + j - bob; P(HX - 3 - Math.sin(time * 5 - j * .7) * (.6 + s * 1.5) * (j / 5) + sh(y), y, j % 2 ? 'S' : '}', HC.g); }
+  // Augen-Blinzeln
+  if (blink) { const y = 6 - bob; P(HX + 6 + sh(y), y, '-', HC.k); }
+  arm(1, false);
+  return G;
+}
+
 const ARM = [
   '       .^^^.        ',
   '      /#####\\       ',
@@ -152,26 +237,27 @@ const ARM = [
   '     [##]   [##]    ',
   '    _[###] [###]_   ',
 ];
+const ARMT = ARM.flatMap((r, j) => [7, 9, 13, 14, 15].includes(j) ? [r, r] : [r]);
 const WINDOW = ['   _.---._   ', "  .'     '.  ", ' /  :::::  \\ ', '|   :::::   |', '|   ::+::   |', '|   :::::   |', '|---:::::---|', '|   :::::   |', '|   :::::   |', '|   :::::   |', '|   :::::   |', '|___:::::___|', ' ===========  '];
 const BANNER = (() => { const o = ['=============', '|###########|']; for (let i = 0; i < 10; i++) o.push('|###' + (i > 1 && i < 7 ? (i % 2 ? '*' : '***').padStart(3, '#').padEnd(5, '#') : '#####') + '###|'); for (let i = 0; i < 6; i++) o.push(' '.repeat(i) + '\\' + '#'.repeat(11 - 2 * i) + '/'); o.push('      v      '); return o; })();
-const FALLEN = ['       ,^^^,           ', '  %%%%(#@@#)=[###]===-- ', ' %%%%%%%#######\\          ', '  ~~~~~~~~~~~~~~~        '];
+const FALLEN = ['         ,%@%%,            ', '  vVvVvV<%%%%%o:>   =-[b         ', ' VvYvVvYwwwwwwwwwwwwddddddddd#>   ', '  YvVYvVY__________________|#|_      '];
 const TORCH = [['   ^   ', '  )*(  ', '  {*}  '], ['  ^    ', '  (*)  ', '  ){(  '], ['   ^   ', '  {*}  ', '  (*)  '], ['    ^  ', '  )*(  ', '  (^)  ']];
 const TORCHB = [' \\___/ ', '  |#|  ', '  |#|  ', '  |#|  ', '  |#|  ', ' _[#]_ '];
 
 function barrelArt(rot) {
-  const w = 21, hgt = 11, out = [];
+  const Rb = 13, w = 2 * Rb + 1, hgt = 15, out = [];
   for (let j = 0; j < hgt; j++) {
     let row = '';
     for (let i = 0; i < w; i++) {
-      const px = i - 10, py = (j - 5) * 1.85, d = Math.sqrt(px * px + py * py);
+      const px = i - Rb, py = (j - 7) * 1.85, d = Math.sqrt(px * px + py * py);
       let c = ' ';
-      if (d > 8.8 && d <= 10.4) { const ang = Math.abs(Math.atan2(py, px)); c = Math.abs(py) > Math.abs(px) * 1.5 ? '-' : Math.abs(px) > Math.abs(py) * 1.5 ? '|' : ((px > 0) === (py > 0) ? '\\' : '/'); }
-      else if (d > 7 && d <= 8.0) c = ':';
-      else if (d <= 7) {
-        if (d < 1.2) c = 'O';
+      if (d > 11.2 && d <= 13.2) c = Math.abs(py) > Math.abs(px) * 1.5 ? '-' : Math.abs(px) > Math.abs(py) * 1.5 ? '|' : ((px > 0) === (py > 0) ? '\\' : '/');
+      else if (d > 9 && d <= 10.2) c = ':';
+      else if (d <= 9) {
+        if (d < 1.6) c = 'O';
         else for (let q = 0; q < 2; q++) {
           const t = rot + q * Math.PI / 2;
-          if (Math.abs(px * Math.sin(t) - py * Math.cos(t)) < 0.8) { const an = ((Math.atan2(py, px) % Math.PI) + Math.PI) % Math.PI; c = an < 0.4 || an > 2.75 ? '-' : an < 1.2 ? '\\' : an < 1.95 ? '|' : '/'; }
+          if (Math.abs(px * Math.sin(t) - py * Math.cos(t)) < 0.9) { const an = ((Math.atan2(py, px) % Math.PI) + Math.PI) % Math.PI; c = an < 0.4 || an > 2.75 ? '-' : an < 1.2 ? '\\' : an < 1.95 ? '|' : '/'; }
         }
       }
       row += c;
@@ -182,8 +268,8 @@ function barrelArt(rot) {
 }
 const bCol = (c, j, i) => {
   if (c === 'O') return K.gold;
-  const d = Math.sqrt((i - 10) ** 2 + ((j - 5) * 1.85) ** 2);
-  return d > 8.8 ? K.iron : d > 7 ? K.steelD : K.woodL;
+  const d = Math.sqrt((i - 13) ** 2 + ((j - 7) * 1.85) ** 2);
+  return d > 11.2 ? K.iron : d > 9 ? K.steelD : K.woodL;
 };
 
 // ───────────────────────── Kulisse ─────────────────────────
@@ -278,7 +364,7 @@ function armorPhase(ar) { // -> {len, raised, awake}
   if (t < 1.62) return { len: 26 * (1 - (t - 1.37) / .25), raised: 0, awake: 1 };
   return { len: 0, raised: 0, awake: 1 };
 }
-const pRect = () => ({ x0: CX - PW, x1: CX + PW, y0: FY - 14, y1: FY - 1 });
+const pRect = () => ({ x0: CX - PW, x1: CX + PW, y0: FY - 26, y1: FY - 1 });
 const hit = (a, b) => a.x0 < b.x1 && a.x1 > b.x0 && a.y0 < b.y1 && a.y1 > b.y0;
 
 function drawArmors() {
@@ -288,11 +374,11 @@ function drawArmors() {
     const ap = armorPhase(ar), fade = ar.amb ? clamp(ar.on ? ar.ct / .7 : 0, 0, 1) : 1;
     if (fade <= 0) continue;
     const bx = SX, by = SY, glitch = fade < 1;
-    spr(ARM.map((s, j) => glitch ? s.replace(/\S/g, ch => Math.random() > fade ? '#%&@'[Math.floor(Math.random() * 4)] : ch) : s), bx, by, z,
-      (c, j, i) => c === '^' ? K.red : c === '@' ? (ap.awake ? K.blood : 0x2a2e34) : c === '*' ? K.gold : c === '#' && j > 4 ? K.steelD : K.steel, flip);
-    if (ap.awake) put(bx, by - 19, ap.awake && ar.ct % ar.cyc > .35 && ar.ct % ar.cyc < 1 && (Math.floor(time * 10) & 1) ? '!' : ' ', K.blood, z + 1);
+    spr(ARMT.map((s, j) => glitch ? s.replace(/\S/g, ch => Math.random() > fade ? '#%&@'[Math.floor(Math.random() * 4)] : ch) : s), bx, by, z,
+      (c, j, i) => c === '^' ? K.red : c === '@' ? (ap.awake ? K.blood : 0x2a2e34) : c === '*' ? K.gold : c === '#' && j > 5 ? K.steelD : K.steel, flip);
+    if (ap.awake) put(bx, by - 25, ap.awake && ar.ct % ar.cyc > .35 && ar.ct % ar.cyc < 1 && (Math.floor(time * 10) & 1) ? '!' : ' ', K.blood, z + 1);
     // Schwert
-    const sx0 = bx + dir * 11, sy = Math.round(by) - 8;
+    const sx0 = bx + dir * 11, sy = Math.round(by) - 12;
     if (ap.len > 0.5) {
       const L = Math.round(ap.len);
       for (let i = 0; i <= L; i++) put(sx0 + dir * i, sy, i === 0 ? '+' : i === L ? (dir < 0 ? '<' : '>') : '=', i === 0 ? K.gold : K.steel, z + 5);
@@ -300,7 +386,7 @@ function drawArmors() {
     } else {
       ar.sword = null;
       const up = ap.raised;
-      for (let i = 0; i < 11; i++) put(sx0, sy + (up ? -i - 1 : i), i === 0 && !up ? '+' : '|', K.steel, z + 1);
+      for (let i = 0; i < 15; i++) put(sx0, sy + (up ? -i - 1 : i), i === 0 && !up ? '+' : '|', K.steel, z + 1);
       if (up) put(sx0, sy, '+', K.gold, z + 1); else put(sx0, sy - 0, '+', K.gold, z + 1);
     }
   }
@@ -321,9 +407,10 @@ function drawBarrels() {
 // ───────────────────────── Spieler ─────────────────────────
 function drawPlayer() {
   if (invuln > 0 && state === 'play' && Math.floor(time * 14) & 1) return;
-  if (state === 'over') { spr(FALLEN, CX + 2, FY, 60, (c) => c === '^' || c === '~' || c === '%' ? K.red : K.steel); return; }
-  const leg = PLEG[Math.floor(wc) & 3];
-  spr(PUP.concat(leg), CX, FY, 60, (c, j) => pCol(c, j));
+  if (state === 'over') { spr(FALLEN, CX + 2, FY, 60, (c, j, i) => j === 0 || (j === 1 && i > 6 && i < 16) ? HC.g : i < 8 ? HC.G : j === 1 ? HC.m : i < 20 ? HC.w : i < 31 ? HC.d : HC.K); return; }
+  const sN = clamp((spd - BASE) / (VMAX - BASE), 0, 1), blink = (time % 3.6) < 0.14;
+  const G = hero(time, wc % 1, state === 'title' ? 0 : sN, blink), x0 = Math.round(CX) - HX, y0 = FY - HGR;
+  for (let j = 0; j < HH; j++) for (let i = 0; i < HW; i++) { const c = G[j][i]; if (c) put(x0 + i, y0 + j, c[0], c[1], 60); }
 }
 
 // ───────────────────────── Eingabe ─────────────────────────
@@ -370,7 +457,7 @@ function update(dt) {
   }
   const sp = state === 'title' ? BASE : spd;
   if (kb > 0) { const d = Math.min(kb, 3 * dt); kb -= d; phi -= d; } else phi += sp * dt;
-  ph = hS(phi); maxPhi = Math.max(maxPhi, phi); wc += sp * RM * dt * 0.1;
+  ph = hS(phi); maxPhi = Math.max(maxPhi, phi); wc += sp * RM * dt / 22;
   if (state === 'title') return;
 
   const lv = level(), pr = pRect();
@@ -379,7 +466,7 @@ function update(dt) {
     // Spawns
     nextB -= dt;
     if (nextB <= 0) {
-      barrels.push({ a: phi + 4.3 + Math.random() * .5, t: Math.random() * 2, T: 1.9 + Math.random() * .3, apex: 24 + Math.random() * 3, rot: 0, v: 0.55 + lv * 0.04 });
+      barrels.push({ a: phi + 4.3 + Math.random() * .5, t: Math.random() * 2, T: 1.9 + Math.random() * .3, apex: 46 + Math.random() * 4, rot: 0, v: 0.55 + lv * 0.04 });
       nextB = Math.max(1.8, 4.6 - lv * .35) + Math.random() * 1.8;
     }
     while (phi + 5.2 > armA) {
@@ -388,7 +475,7 @@ function update(dt) {
     }
   }
   for (const b of barrels) {
-    b.a -= b.v * dt; const t0 = b.t; b.t += dt; b.rot += b.v * dt * RM / 10;
+    b.a -= b.v * dt; const t0 = b.t; b.t += dt; b.rot += b.v * dt * RM / 13;
     if (Math.floor(t0 / b.T) !== Math.floor(b.t / b.T) && b.sx > 0 && b.sx < COLS) for (let i = 0; i < 6; i++) parts.push({ x: b.sx + (Math.random() - .5) * 16, y: b.sy + 1, vx: (Math.random() - .5) * 20, vy: -2 - Math.random() * 6, l: .5, ch: '.,\''[i % 3], col: K.joint });
   }
   barrels = barrels.filter(b => b.a > phi - 2.8);
@@ -400,7 +487,7 @@ function update(dt) {
   if (state === 'play' && invuln <= 0) {
     for (const b of barrels) {
       if (!b.front || b.sx == null) continue;
-      if (hit(pr, { x0: b.sx - 7, x1: b.sx + 7, y0: b.sy - 9, y1: b.sy + 1 })) { hurt('AUA! FASS!'); break; }
+      if (hit(pr, { x0: b.sx - 9, x1: b.sx + 9, y0: b.sy - 14, y1: b.sy + 1 })) { hurt('AUA! FASS!'); break; }
     }
     for (const ar of armors) if (ar.sword && hit(pr, ar.sword)) { hurt('AUA! STICH!'); break; }
   }
