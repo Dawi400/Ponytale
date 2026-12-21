@@ -20,7 +20,7 @@ const STEPN = 20, STEPA = TAU / STEPN, STEPH = 2.6, PITCH = STEPH / STEPA;      
 const RP = 19, R0 = 18, R = 33, RM = 26, RW = 43;      // Säule, Stufe innen/außen, Laufbahn, Mauer
 const TILT = 0.36;                                          // leichte Draufsicht
 const BASE = 0.45, VMAX = 2.0;                             // rad/s: Grundtempo / max. Wischtempo
-const PW = 2.5;                                            // halbe Breite der Spieler-Hitbox
+const PW = 1.5;                                            // halbe Breite der Spieler-Hitbox
 const BEST_KEY = 'turm_best';
 
 // ───────────────────────── Farben ─────────────────────────
@@ -291,10 +291,11 @@ function drawScene(g) {
     const bl = ap.ph === 1 ? ((Math.floor(time * (4 + ap.p * 8)) & 1) ? '255,58,42' : '110,32,24') : ap.ph === 2 ? '255,106,74' : '90,40,28';
     const P = (u, r) => { const d = ar.a - u - phi, z = r * Math.cos(d); return [PX(CX + r * Math.sin(d)), PY(FY - (hS(ar.a - u) - ph) + (z - RM) * TILT)]; };
     g.fillStyle = `rgba(${bl},${ap.ph === 0 ? .3 : .6})`; g.beginPath();
-    for (let u = 0.02; u <= LM; u += .02) { const p = P(u, RM - 7); u === .02 ? g.moveTo(p[0], p[1]) : g.lineTo(p[0], p[1]); }
-    for (let u = LM; u >= .02; u -= .02) { const p = P(u, RM + 7); g.lineTo(p[0], p[1]); }
+    const u0 = Math.max(.02, ar.a - phi - 1.5); if (u0 >= LM) continue;                // nicht durch die Säule hindurch zeigen
+    for (let u = u0; u <= LM; u += .02) { const p = P(u, RM - 7); u === u0 ? g.moveTo(p[0], p[1]) : g.lineTo(p[0], p[1]); }
+    for (let u = LM; u >= u0; u -= .02) { const p = P(u, RM + 7); g.lineTo(p[0], p[1]); }
     g.fill(); g.strokeStyle = `rgba(${bl},.9)`; g.lineWidth = 2.4;
-    for (let u = .04; u < LM; u += .06) { const a = P(u, RM - 7), b = P(u + .03, RM + 7); g.beginPath(); g.moveTo(a[0], a[1]); g.lineTo(b[0], b[1]); g.stroke(); }
+    for (let u = Math.max(.04, u0); u < LM; u += .06) { const a = P(u, RM - 7), b = P(u + .03, RM + 7); g.beginPath(); g.moveTo(a[0], a[1]); g.lineTo(b[0], b[1]); g.stroke(); }
   }
   // Schatten unter den Fässern
   for (const b of barrels) { if (b.sx == null) continue; const hop = b.hop || 0, w = (9 - 4 * hop / b.apex) * CW; g.fillStyle = 'rgba(0,0,0,.6)'; g.beginPath(); g.ellipse(PX(b.sx), PY(b.gy + 0.4), w, 2.6 * CH * .8, 0, 0, 7); g.fill(); }
@@ -327,7 +328,7 @@ function armorPhase(ar) { // wiederholt: 1,2 s Vorwarnung, kurzer Stich, dann ~0
   if (t < 1.75) return { len: LM * (1 - (t - 1.5) / .25), ph: 2, awake: 1 };
   return { len: 0, ph: 0, awake: 1 };
 }
-const pRect = () => ({ x0: CX - PW, x1: CX + PW, y0: FY - 12, y1: FY - 1 });
+const pRect = () => ({ x0: CX - PW, x1: CX + PW, y0: FY - 9, y1: FY - 1 });
 const hit = (a, b) => a.x0 < b.x1 && a.x1 > b.x0 && a.y0 < b.y1 && a.y1 > b.y0;
 // ───────────────────────── Figuren platzieren ─────────────────────────
 let marks = [];
@@ -351,7 +352,8 @@ function drawKnight(ar, front) {
   proj(ar.a, ARM_R, hS(ar.a)); if (SX < -20 || SX > COLS + 20) return;
   const fade = ar.amb ? clamp(ar.vt / .6, 0, 1) : 1; if (fade <= 0) return;
   const ap = ar.ap, fr = Math.cos(ar.a - phi) >= 0, arm = ap.len > .01 ? 2 : ap.ph === 1 ? 1 : 0;
-  const o = Object.assign({}, SOPT, front ? {} : { dim: .55, clr: false }, { alpha: fade });
+  const d = ar.a - phi, sh = front ? 1 : (d < 2.5 ? clamp((2.5 - d) / .8, 0, 1) * .3 * (.6 + .4 * Math.sin(time * 27)) : 0); if (sh <= 0) return;
+  const o = Object.assign({}, SOPT, front ? {} : { tint: 0xa8b4c8, tm: .6, clr: false }, { alpha: fade * sh });
   sprite(g => { if (!fr) g.scale(-1, 1); knightGfx(g, ap.awake, ap.ph === 1, ap.p || 0, arm); }, PX(SX), PY(SY), 150, 170, o);
 }
 function drawBarrel(b, ghost) {
@@ -362,20 +364,20 @@ function drawBarrel(b, ghost) {
 function drawSwords() {
   WG.setTransform(1, 0, 0, 1, 0, 0); WG.clearRect(0, 0, WP, HP); let any = false;
   for (const ar of armors) {
-    const ap = ar.ap; if (!(ap.awake && (ap.ph || ap.len)) && !(ap.awake)) continue;
-    const fade = ar.amb ? clamp(ar.vt / .6, 0, 1) : 1; if (fade <= 0 || ar.a - phi > 3.5 || ar.a - phi < -1.2) continue; any = true;
-    const wind = ap.ph === 1 ? Math.min(1, ap.p * 3) : 0, L = ap.len > 0.01 ? ap.len : ap.ph === 1 ? .05 + .17 * wind : .07;
-    const pts = [];
-    for (let u = 0; u <= L + 1e-6; u += 0.01) {
-      const r = ARM_R + (RM - ARM_R) * Math.min(1, u / 0.08), lift = ap.ph === 1 ? 55 * u * wind : ap.len > 0.01 ? 0 : 30 * u;
-      proj(ar.a - u, r, hS(ar.a) + 7 + lift); pts.push([PX(SX), PY(SY)]);
-    }
-    WG.lineCap = 'round'; WG.lineJoin = 'round'; WG.globalAlpha = fade;
-    const stab = ap.ph === 2;
-    WG.strokeStyle = stab ? '#ffffff' : '#b8c2cc'; WG.lineWidth = stab ? 7 : 5;
-    WG.beginPath(); pts.forEach((p, i) => i ? WG.lineTo(p[0], p[1]) : WG.moveTo(p[0], p[1])); WG.stroke();
-    WG.strokeStyle = '#6c7784'; WG.lineWidth = 2; WG.beginPath(); pts.forEach((p, i) => i ? WG.lineTo(p[0], p[1] + 3) : WG.moveTo(p[0], p[1] + 3)); WG.stroke();
-    const q = pts[Math.min(pts.length - 1, 2)]; WG.fillStyle = '#e3b84a'; WG.beginPath(); WG.arc(q[0], q[1], 5, 0, 7); WG.fill();
+    const ap = ar.ap, d = ar.a - phi, fr = Math.cos(d) >= 0; if (!ap.awake || !fr || d < -1.2) continue;
+    const fade = ar.amb ? clamp(ar.vt / .6, 0, 1) : 1; if (fade <= 0) continue; any = true;
+    proj(ar.a, ARM_R, hS(ar.a)); const ax = PX(SX), ay = PY(SY), fw = -1;       // Ritter schaut nach links, Schwert in der Hand
+    const arm = ap.len > .01 ? 2 : ap.ph === 1 ? 1 : 0, hx = ax + fw * (arm === 2 ? 54 : arm === 1 ? 45 : 35), hy = ay - (arm === 2 ? 88 : arm === 1 ? 118 : 60);
+    let tx, ty;
+    if (arm === 2) { proj(ar.a - ap.len, ARM_R + (RM - ARM_R) * Math.min(1, ap.len / .08), hS(ar.a) + 7); tx = PX(SX); ty = hy + (PY(SY) - hy) * .15; }   // gerader Stich bis zur Reichweite
+    else if (arm === 1) { const w = Math.min(1, ap.p * 3); tx = hx + fw * 22 * w; ty = hy - 62 * (.5 + .5 * w); }
+    else { tx = hx + fw * 6; ty = hy + 52; }
+    const dx = tx - hx, dy = ty - hy, len = Math.hypot(dx, dy) || 1, nx = -dy / len, ny = dx / len, w0 = arm === 2 ? 4.5 : 3.5;
+    WG.globalAlpha = fade;
+    WG.fillStyle = arm === 2 ? '#ffffff' : '#c4ccd6'; WG.beginPath();                        // spitz zulaufende Klinge
+    WG.moveTo(hx + nx * w0, hy + ny * w0); WG.lineTo(tx, ty); WG.lineTo(hx - nx * w0, hy - ny * w0); WG.closePath(); WG.fill();
+    WG.strokeStyle = '#5a6470'; WG.lineWidth = 1.5; WG.beginPath(); WG.moveTo(hx, hy); WG.lineTo(tx, ty); WG.stroke();
+    WG.strokeStyle = '#e3b84a'; WG.lineWidth = 3; WG.beginPath(); WG.moveTo(hx + nx * 9, hy + ny * 9); WG.lineTo(hx - nx * 9, hy - ny * 9); WG.stroke();   // Parierstange
     WG.globalAlpha = 1;
   }
   if (any) ascii(SWORD, WP, HP, 0, 0, { gain: 1.5, edge: .25, clr: true });
@@ -475,7 +477,7 @@ function update(dt) {
   if (state === 'play' && invuln <= 0) {
     for (const b of barrels) {
       if (!b.front || b.sx == null) continue;
-      if (hit(pr, { x0: b.sx - 6, x1: b.sx + 6, y0: b.sy - 9, y1: b.sy + 1 })) { hurt('AUA! FASS!'); break; }
+      if (hit(pr, { x0: b.sx - 5, x1: b.sx + 5, y0: b.sy - 8, y1: b.sy + 1 })) { hurt('AUA! FASS!'); break; }
     }
     for (const ar of armors) if (ar.ap.len > 0.02 && phi >= ar.a - ar.ap.len - 0.05 && phi <= ar.a + 0.12) { hurt('AUA! STICH!'); break; }
   }
@@ -554,7 +556,7 @@ function render() {
   ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.fillStyle = '#060403'; ctx.fillRect(0, 0, cv.width, cv.height);
   ctx.save(); ctx.translate(shx * DPR, shy * DPR);
   const dimAll = state === 'play' ? 1 : .6;
-  ascii(SCENE, WP, HP, 0, 0, { s: 1.3, gain: 1.05, min: 2, edge: .55, dim: dimAll * .85 });
+  ascii(SCENE, WP, HP, 0, 0, { s: [1.3, 1.6, 2][qual], gain: 1.05, min: 2, edge: .55, dim: dimAll * .85 });
   // hinter der Säule: gedimmt, orange Geisterumriss damit man vorausschauen kann
   for (const b of barrels) if (!b.front) drawBarrel(b, true);
   for (const ar of armors) if (Math.cos(ar.a - phi) < 0) drawKnight(ar, false);
@@ -577,9 +579,10 @@ function render() {
   }
 }
 
-let prev = performance.now();
+let prev = performance.now(), qual = 0, ema = 16, qT = 0;
 function frame(now) {
-  const dt = Math.min(0.05, (now - prev) / 1000); prev = now;
+  const raw = now - prev, dt = Math.min(0.05, raw / 1000); prev = now;
+  ema += (Math.min(raw, 120) - ema) * .05; qT += raw; if (qT > 2500 && ema > 27 && qual < 2) { qual++; qT = 0; } else if (qT > 2500) qT = 0;
   update(dt); render(); requestAnimationFrame(frame);
 }
 requestAnimationFrame(frame);
