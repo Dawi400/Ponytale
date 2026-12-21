@@ -16,10 +16,10 @@ canvas{display:block;touch-action:none;cursor:grab}canvas:active{cursor:grabbing
 'use strict';
 // ───────────────────────── Konstanten ─────────────────────────
 const COLS = 96, TAU = Math.PI * 2;
-const STEPN = 20, STEPA = TAU / STEPN, STEPH = 3.6;       // 20 Stufen je Umdrehung
-const RP = 15, R0 = 14, R = 42, RM = 29, RW = 53;      // Säule, Stufe innen/außen, Laufbahn, Mauer
-const TILT = 0.3;                                          // leichte Draufsicht
-const BASE = 0.45, VMAX = 2.1;                             // rad/s: Grundtempo / max. Wischtempo
+const STEPN = 20, STEPA = TAU / STEPN, STEPH = 4.4;       // 20 Stufen je Umdrehung
+const RP = 26, R0 = 25, R = 44, RM = 35, RW = 58;      // Säule, Stufe innen/außen, Laufbahn, Mauer
+const TILT = 0.36;                                          // leichte Draufsicht
+const BASE = 0.4, VMAX = 1.9;                             // rad/s: Grundtempo / max. Wischtempo
 const PW = 4;                                            // halbe Breite der Spieler-Hitbox
 const BEST_KEY = 'turm_best';
 
@@ -27,7 +27,7 @@ const BEST_KEY = 'turm_best';
 const mul = (c, f) => { const r = Math.min(255, (c >> 16 & 255) * f), g = Math.min(255, (c >> 8 & 255) * f), b = Math.min(255, (c & 255) * f); return (r << 16) | (g << 8) | b | 0; };
 const K = {
   tA: 0xd0bf98, tB: 0xb3a27d, lip: 0xd6c7a4, riser: 0x5b5041, skirt: 0x4a4136, joint: 0x6b6050,
-  pil: 0x5f5546, pilM: 0x3a3229, wall: 0x3e352c, wallM: 0x241e18,
+  pil: 0x7a6e5e, pilM: 0x40382e, wall: 0x3e352c, wallM: 0x241e18,
   wood: 0x9a6a30, woodL: 0xc08a45, iron: 0x8d949b, steel: 0xc3ccd6, steelD: 0x7d8792,
   red: 0xc0392b, blue: 0x3d6fb5, gold: 0xe3b84a, skin: 0xe0b48a, boot: 0x6b4a2a,
   fire: 0xffb340, fireH: 0xfff0a0, ember: 0xff7a1a, moon: 0xaec8e8, text: 0xe8dcc0, dim: 0x8a7f6a, blood: 0xd23a2a
@@ -52,7 +52,7 @@ function resize() {
   FONT = `bold ${FS * DPR}px ${fam}`;
   GW = Math.ceil(CW * DPR) + 1; GH = Math.ceil(CH * DPR) + 1; gcache.clear();
   ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-  FY = Math.floor(ROWS * 0.64);
+  FY = Math.floor(ROWS * 0.76);
   CHB = new Array(ROWS * COLS).fill(''); COLB = new Int32Array(ROWS * COLS); ZB = new Float32Array(ROWS * COLS);
 }
 addEventListener('resize', resize); resize();
@@ -87,7 +87,7 @@ const smooth = t => { t = clamp(t, 0, 1); return t * t * (3 - 2 * t); };
 
 // ───────────────────────── Spielzustand ─────────────────────────
 let state = 'title', phi = 0, ph = 0, spd = BASE, maxPhi = 0, lives = 3, invuln = 0, kb = 0, flash = 0, shake = 0;
-let barrels = [], armors = [], parts = [], pops = [], nextB = 2, armA = 4, wc = 0, time = 0, overT = 0, lastLife = 0;
+let nBar = 0, nArm = 0, motes = Array.from({ length: 46 }, () => ({ x: Math.random() * COLS, y: Math.random() * 150, vx: (Math.random() - .5) * 3, vy: -1 - Math.random() * 2 })), barrels = [], armors = [], parts = [], pops = [], nextB = 2, armA = 4, wc = 0, time = 0, overT = 0, lastLife = 0;
 let best = +localStorage.getItem(BEST_KEY) || 0;
 const steps = () => Math.max(0, Math.floor(maxPhi / STEPA));
 const level = () => Math.min(8, Math.floor(steps() / 30));
@@ -237,27 +237,30 @@ const ARM = [
   '     [##]   [##]    ',
   '    _[###] [###]_   ',
 ];
-const ARMT = ARM.flatMap((r, j) => [7, 9, 13, 14, 15].includes(j) ? [r, r] : [r]);
+function scaleArt(a, k) { const w = Math.max(...a.map(s => s.length)), W = Math.round(w * k), H = Math.round(a.length * k), o = []; for (let y = 0; y < H; y++) { const s = a[Math.min(a.length - 1, Math.floor(y / k))]; let r = ''; for (let x = 0; x < W; x++) r += s[Math.floor(x / k)] || ' '; o.push(r); } return o; }
+const ARMS = scaleArt(ARM.flatMap((r, j) => [7, 9, 13, 14, 15].includes(j) ? [r, r] : [r]), 1.35);
 const WINDOW = ['   _.---._   ', "  .'     '.  ", ' /  :::::  \\ ', '|   :::::   |', '|   ::+::   |', '|   :::::   |', '|---:::::---|', '|   :::::   |', '|   :::::   |', '|   :::::   |', '|   :::::   |', '|___:::::___|', ' ===========  '];
 const BANNER = (() => { const o = ['=============', '|###########|']; for (let i = 0; i < 10; i++) o.push('|###' + (i > 1 && i < 7 ? (i % 2 ? '*' : '***').padStart(3, '#').padEnd(5, '#') : '#####') + '###|'); for (let i = 0; i < 6; i++) o.push(' '.repeat(i) + '\\' + '#'.repeat(11 - 2 * i) + '/'); o.push('      v      '); return o; })();
 const FALLEN = ['         ,%@%%,            ', '  vVvVvV<%%%%%o:>   =-[b         ', ' VvYvVvYwwwwwwwwwwwwddddddddd#>   ', '  YvVYvVY__________________|#|_      '];
 const TORCH = [['   ^   ', '  )*(  ', '  {*}  '], ['  ^    ', '  (*)  ', '  ){(  '], ['   ^   ', '  {*}  ', '  (*)  '], ['    ^  ', '  )*(  ', '  (^)  ']];
 const TORCHB = [' \\___/ ', '  |#|  ', '  |#|  ', '  |#|  ', '  |#|  ', ' _[#]_ '];
+const TORCHF = TORCH.map(f => scaleArt(f.concat(TORCHB), 1.7));
+const WINDOWS = scaleArt(WINDOW, 2), BANNERS = scaleArt(BANNER, 1.8);
 
 function barrelArt(rot) {
-  const Rb = 13, w = 2 * Rb + 1, hgt = 15, out = [];
+  const Rb = 16, w = 2 * Rb + 1, hgt = 17, out = [];
   for (let j = 0; j < hgt; j++) {
     let row = '';
     for (let i = 0; i < w; i++) {
-      const px = i - Rb, py = (j - 7) * 1.85, d = Math.sqrt(px * px + py * py);
+      const px = i - Rb, py = (j - 8) * 1.85, d = Math.sqrt(px * px + py * py);
       let c = ' ';
-      if (d > 11.2 && d <= 13.2) c = Math.abs(py) > Math.abs(px) * 1.5 ? '-' : Math.abs(px) > Math.abs(py) * 1.5 ? '|' : ((px > 0) === (py > 0) ? '\\' : '/');
-      else if (d > 9 && d <= 10.2) c = ':';
-      else if (d <= 9) {
-        if (d < 1.6) c = 'O';
+      if (d > 13.8 && d <= 16.2) c = Math.abs(py) > Math.abs(px) * 1.5 ? '-' : Math.abs(px) > Math.abs(py) * 1.5 ? '|' : ((px > 0) === (py > 0) ? '\\' : '/');
+      else if (d > 11 && d <= 12.4) c = ':';
+      else if (d <= 11) {
+        if (d < 2) c = 'O';
         else for (let q = 0; q < 2; q++) {
           const t = rot + q * Math.PI / 2;
-          if (Math.abs(px * Math.sin(t) - py * Math.cos(t)) < 0.9) { const an = ((Math.atan2(py, px) % Math.PI) + Math.PI) % Math.PI; c = an < 0.4 || an > 2.75 ? '-' : an < 1.2 ? '\\' : an < 1.95 ? '|' : '/'; }
+          if (Math.abs(px * Math.sin(t) - py * Math.cos(t)) < 1.0) { const an = ((Math.atan2(py, px) % Math.PI) + Math.PI) % Math.PI; c = an < 0.4 || an > 2.75 ? '-' : an < 1.2 ? '\\' : an < 1.95 ? '|' : '/'; }
         }
       }
       row += c;
@@ -268,18 +271,20 @@ function barrelArt(rot) {
 }
 const bCol = (c, j, i) => {
   if (c === 'O') return K.gold;
-  const d = Math.sqrt((i - 13) ** 2 + ((j - 7) * 1.85) ** 2);
-  return d > 11.2 ? K.iron : d > 9 ? K.steelD : K.woodL;
+  const d = Math.sqrt((i - 16) ** 2 + ((j - 8) * 1.85) ** 2);
+  return d > 13.8 ? K.iron : d > 11 ? K.steelD : K.woodL;
 };
 
 // ───────────────────────── Kulisse ─────────────────────────
-function brick(U, Hh, bw, dens) {
-  const Yr = Math.floor(Hh), br = Math.floor(Yr / 4), line = ((Yr % 4) + 4) % 4, Uc = Math.floor(U);
+let BID = 0;   // Zufallswert des aktuellen Steins (für Farbvariation)
+function brick(U, Hh, bw, dens, bh) {
+  const Yr = Math.floor(Hh), br = Math.floor(Yr / bh), line = ((Yr % bh) + bh) % bh, Uc = Math.floor(U);
+  const off = (br & 1) * (bw >> 1), j = (((Uc + off) % bw) + bw) % bw;
+  BID = hh(Math.floor((Uc + off) / bw), br);
   if (line === 0) return '_';
-  if (line === 2 && hh(Uc, br + 7) < dens * .15) return '-';
-  const j = (((Uc + (br & 1) * (bw >> 1)) % bw) + bw) % bw;
   if (j === 0) return '|';
-  const n = hh(Uc, br);
+  if (line === 2 && hh(Uc, br + 7) < dens * .1) return '-';
+  const n = hh(Uc, Yr);
   return n < dens * .5 ? '.' : n < dens * .8 ? ',' : n < dens ? ':' : ' ';
 }
 function drawWall() {
@@ -287,23 +292,27 @@ function drawWall() {
     const dx = x - CX, s = clamp(dx / RW, -.98, .98);
     const al = phi + Math.PI - Math.asin(s), zz = -Math.sqrt(RW * RW - dx * dx);
     const Hh = ph + FY - y + (zz - RM) * TILT;
-    const c = brick(al * RW, Hh, 20, .2);
-    if (c !== ' ') put(x, y, c, c === '_' || c === '|' ? K.wallM : K.wall, zz);
+    const c = brick(al * RW, Hh, 30, .2, 6);
+    if (c !== ' ') put(x, y, c, mul(c === '_' || c === '|' ? K.wallM : K.wall, .8 + .4 * BID), zz);
   }
 }
 function drawPillar() {
   for (let y = 0; y < ROWS; y++) for (let x = Math.ceil(CX - RP); x <= CX + RP; x++) {
     const s = (x - CX) / RP; if (Math.abs(s) >= 1) continue;
-    const c0 = Math.sqrt(1 - s * s), zz = RP * c0;
-    const Hh = ph + FY - y + (zz - RM) * TILT;
-    const c = brick((phi + Math.asin(s)) * RP, Hh, 14, .3);
-    const sh = 0.4 + 0.6 * c0;
-    put(x, y, c === ' ' ? ':' : c, mul(c === '_' || c === '|' ? K.pilM : K.pil, sh), zz);
+    const c0 = Math.sqrt(1 - s * s), zz = RP * c0, U = (phi + Math.asin(s)) * RP;
+    const Hh = ph + FY - y + (zz - RM) * TILT, sh = 0.4 + 0.6 * c0;
+    const fm = ((Math.floor(Hh) % 90) + 90) % 90;
+    if (fm < 7) { // Zierfries
+      const ch = fm === 0 || fm === 6 ? '=' : fm === 3 ? '*' : '<>+><*'[((Math.floor(U) % 6) + 6) % 6];
+      put(x, y, ch, mul(fm === 3 ? 0xb89a50 : 0x9b8548, sh), zz + .01); continue;
+    }
+    const c = brick(U, Hh, 24, .85, 5);
+    put(x, y, c, mul(c === '_' || c === '|' ? K.pilM : K.pil, sh * (.82 + .36 * BID)), zz);
   }
 }
 function drawStairs() {
   const kMin = Math.floor((ph - (ROWS - FY) - 14) / STEPH), kMax = Math.ceil((ph + FY + 14) / STEPH);
-  const NA = 14, NR = 44;
+  const NA = 16, NR = 52;
   for (let k = kMin; k <= kMax; k++) {
     const a0 = k * STEPA, h = k * STEPH, colT = k & 1 ? K.tB : K.tA;
     for (let i = 0; i <= NA; i++) {
@@ -313,20 +322,21 @@ function drawStairs() {
         let c = '=', col = colT;
         if (i === 0) { c = '_'; col = K.joint; }
         else if (j >= NR - 1) { c = '='; col = K.lip; }
+        else if (hh(k * 31 + i, j) < .035) { c = '"'; col = 0x5f9440; }
         else if (hh(k * 31 + i, j) < .12) { c = '-'; col = mul(colT, .85); }
         put(SX, SY, c, mul(col, 0.8 + 0.2 * j / NR), SZ);
       }
-      if (cs > 0.02) for (let q = 0; q <= 8; q++) { proj(a, R, h - q * 0.6); put(SX, SY, q === 0 ? '=' : '#', q === 0 ? K.lip : mul(K.skirt, 1 - q * .05), SZ + .1); }
+      if (cs > 0.02) for (let q = 0; q <= 10; q++) { proj(a, R, h - q * 0.6); put(SX, SY, q === 0 ? '=' : '#', q === 0 ? K.lip : mul(K.skirt, 1 - q * .05), SZ + .1); }
       if (sn > 0) { // Setzstufe, nur sichtbar wenn zur Kamera gedreht
-        for (let j = 0; j <= NR; j++) { const r = R0 + (R - R0) * j / NR; if (i === NA) for (let q = 1; q <= 6; q++) { proj(a0 + STEPA, r, h + STEPH * q / 6 - 0.01); put(SX, SY, q === 6 ? '_' : ':', K.riser, SZ + .05); } }
+        for (let j = 0; j <= NR; j++) { const r = R0 + (R - R0) * j / NR; if (i === NA) for (let q = 1; q <= 8; q++) { proj(a0 + STEPA, r, h + STEPH * q / 8 - 0.01); put(SX, SY, q === 8 ? '_' : ':', K.riser, SZ + .05); } }
       }
     }
     if (k % 2 === 0) { // Geländer an der Rückseite
-      const a = a0 + STEPA / 2; if (Math.cos(a - phi) < 0) for (let q = 1; q <= 8; q++) { proj(a, R, h + q * .8); put(SX, SY, '|', K.wood, SZ + .1); }
+      const a = a0 + STEPA / 2; if (Math.cos(a - phi) < 0) for (let q = 1; q <= 11; q++) { proj(a, R, h + q * .8); put(SX, SY, '|', K.wood, SZ + .1); }
     }
   }
   for (let a = Math.floor((phi - 1) / 0.025) * 0.025, e = phi + 7; a < e; a += 0.025) { // Handlauf hinten
-    if (Math.cos(a - phi) >= 0) continue; proj(a, R, hS(a) + 7.2); put(SX, SY, '-', K.woodL, SZ + .1);
+    if (Math.cos(a - phi) >= 0) continue; proj(a, R, hS(a) + 9); put(SX, SY, '-', K.woodL, SZ + .1);
   }
 }
 
@@ -336,71 +346,94 @@ function drawDecor() {
   lights = [];
   const kT0 = Math.floor((ph - (ROWS - FY) - 6) / STEPH / 9) - 1, kT1 = Math.ceil((ph + FY + 6) / STEPH / 9) + 1;
   for (let j = kT0; j <= kT1; j++) {
-    const kk = j * 9 + 4, a = (kk + .5) * STEPA, h = kk * STEPH + 24, d = Math.cos(a - phi);
+    const kk = j * 9 + 4, a = (kk + .5) * STEPA, h = kk * STEPH + 40, d = Math.cos(a - phi);
     if (d < 0.1) continue;
-    proj(a, RP + 1.6, h);
-    const fr = TORCH[(Math.floor(time * 9) + j) & 3];
-    spr(fr.concat(TORCHB), SX, SY, SZ + .5, (c, rj) => rj < 1 ? K.fireH : rj < 3 ? K.fire : K.wood);
-    lights.push({ x: SX, y: SY - 8, r: 30, i: 0.9 + 0.2 * Math.sin(time * 13 + j * 3), c: [1, .62, .28] });
-    if (Math.random() < .2) parts.push({ x: SX + (Math.random() - .5) * 4, y: SY - 12, vx: (Math.random() - .5) * 4, vy: -8 - Math.random() * 6, l: .9, ch: Math.random() < .5 ? '.' : "'", col: K.ember });
+    proj(a, RP + 2.4, h);
+    spr(TORCHF[(Math.floor(time * 9) + j) & 3], SX, SY, SZ + .5, (c, rj) => rj < 2 ? K.fireH : rj < 5 ? K.fire : K.wood);
+    lights.push({ x: SX, y: SY - 14, r: 44, i: 0.9 + 0.2 * Math.sin(time * 13 + j * 3), c: [1, .62, .28] });
+    if (Math.random() < .25) parts.push({ x: SX + (Math.random() - .5) * 6, y: SY - 20, vx: (Math.random() - .5) * 5, vy: -9 - Math.random() * 7, l: 1, ch: Math.random() < .5 ? '.' : "'", col: K.ember });
   }
-  const m0 = Math.floor((ph - (ROWS - FY) - 24) / 34) - 1, m1 = Math.ceil((ph + FY + 24) / 34) + 1;
+  const m0 = Math.floor((ph - (ROWS - FY) - 40) / 50) - 1, m1 = Math.ceil((ph + FY + 40) / 50) + 1;
   for (let m = m0; m <= m1; m++) for (let t = 0; t < 2; t++) {
-    const al = m * 2.399 + t * 3.3, hgt = m * 34 + 12 + t * 16;
+    const al = m * 2.399 + t * 3.3, hgt = m * 50 + 20 + t * 24;
     const dd = (((al - phi) % TAU) + TAU) % TAU; if (dd < 1.9 || dd > 4.4) continue;
     SX = CX + RW * Math.sin(dd); SZ = RW * Math.cos(dd); SY = FY - (hgt - ph) + (SZ - RM) * TILT;
-    if (t === 0) { spr(WINDOW, SX, SY, SZ + .5, (c) => c === ':' ? K.moon : K.pilM + 0x303030); lights.push({ x: SX, y: SY - 8, r: 26, i: .7, c: [.55, .7, 1] }); }
-    else spr(BANNER, SX, SY, SZ + .5, (c, j) => c === '*' ? K.gold : j === 0 ? K.woodL : K.red);
+    if (t === 0) { spr(WINDOWS, SX, SY, SZ + .5, (c) => c === ':' ? K.moon : K.pilM + 0x303030); lights.push({ x: SX, y: SY - 14, r: 40, i: .75, c: [.55, .7, 1] }); }
+    else spr(BANNERS, SX, SY, SZ + .5, (c, j) => c === '*' ? K.gold : j < 2 ? K.woodL : K.red);
   }
 }
 
 // ───────────────────────── Armor-Logik ─────────────────────────
-function armorPhase(ar) { // -> {len, raised, awake}
-  const cyc = ar.cyc, t = (ar.ct % cyc);
-  if (!ar.on) return { len: 0, raised: 0, awake: 0 };
-  if (t < 1.0) return { len: 0, raised: 1, awake: 1 };
-  if (t < 1.12) return { len: 26 * (t - 1.0) / .12, raised: 0, awake: 1 };
-  if (t < 1.37) return { len: 26, raised: 0, awake: 1 };
-  if (t < 1.62) return { len: 26 * (1 - (t - 1.37) / .25), raised: 0, awake: 1 };
-  return { len: 0, raised: 0, awake: 1 };
+const LM = 0.5, ARM_R = 28;   // Reichweite des Stichs (rad) und Standort an der Säule
+function armorPhase(ar) { // len = aktuelle Speerlänge in rad; phase 0 ruht, 1 ausholen, 2 Stich
+  const t = ar.ct % ar.cyc;
+  if (!ar.on) return { len: 0, ph: 0, awake: 0 };
+  if (t < 1.0) return { len: 0, ph: 1, awake: 1, p: t };
+  if (t < 1.12) return { len: LM * (t - 1.0) / .12, ph: 2, awake: 1 };
+  if (t < 1.37) return { len: LM, ph: 2, awake: 1 };
+  if (t < 1.62) return { len: LM * (1 - (t - 1.37) / .25), ph: 2, awake: 1 };
+  return { len: 0, ph: 0, awake: 1 };
 }
 const pRect = () => ({ x0: CX - PW, x1: CX + PW, y0: FY - 26, y1: FY - 1 });
 const hit = (a, b) => a.x0 < b.x1 && a.x1 > b.x0 && a.y0 < b.y1 && a.y1 > b.y0;
 
 function drawArmors() {
   for (const ar of armors) {
-    proj(ar.a, 19, hS(ar.a)); if (SX < -24 || SX > COLS + 24) continue;
-    const front = SZ >= 0 || Math.cos(ar.a - phi) >= 0, flip = !(Math.cos(ar.a - phi) >= 0), dir = flip ? 1 : -1, z = SZ + .6;
-    const ap = armorPhase(ar), fade = ar.amb ? clamp(ar.on ? ar.ct / .7 : 0, 0, 1) : 1;
+    proj(ar.a, ARM_R, hS(ar.a)); if (SX < -30 || SX > COLS + 30) continue;
+    const fr = Math.cos(ar.a - phi) >= 0, flip = !fr, dir = flip ? 1 : -1, z = SZ + .6, ap = ar.ap;
+    const fade = ar.amb ? clamp(ar.on ? ar.ct / .7 : 0, 0, 1) : 1;
     if (fade <= 0) continue;
     const bx = SX, by = SY, glitch = fade < 1;
-    spr(ARMT.map((s, j) => glitch ? s.replace(/\S/g, ch => Math.random() > fade ? '#%&@'[Math.floor(Math.random() * 4)] : ch) : s), bx, by, z,
-      (c, j, i) => c === '^' ? K.red : c === '@' ? (ap.awake ? K.blood : 0x2a2e34) : c === '*' ? K.gold : c === '#' && j > 5 ? K.steelD : K.steel, flip);
-    if (ap.awake) put(bx, by - 25, ap.awake && ar.ct % ar.cyc > .35 && ar.ct % ar.cyc < 1 && (Math.floor(time * 10) & 1) ? '!' : ' ', K.blood, z + 1);
-    // Schwert
-    const sx0 = bx + dir * 11, sy = Math.round(by) - 12;
-    if (ap.len > 0.5) {
-      const L = Math.round(ap.len);
-      for (let i = 0; i <= L; i++) put(sx0 + dir * i, sy, i === 0 ? '+' : i === L ? (dir < 0 ? '<' : '>') : '=', i === 0 ? K.gold : K.steel, z + 5);
-      ar.sword = { x0: Math.min(sx0, sx0 + dir * L) - .5, x1: Math.max(sx0, sx0 + dir * L) + .5, y0: sy - 1, y1: sy + 1 };
+    // Stichzone auf dem Boden: zeigt, wohin der Speer reicht
+    if (ap.awake && ar.a - phi > -0.7) {
+      const blink = ap.ph === 1 ? ((Math.floor(time * (4 + ap.p * 8)) & 1) ? 0xff3a2a : 0x6a2018) : ap.ph === 2 ? 0xff6a4a : 0x4e2418;
+      for (let u = 0.03; u < LM; u += 0.016) for (const kr of [-8, -3, 3, 8]) {
+        proj(ar.a - u, RM + kr, hS(ar.a - u)); put(SX, SY, ((Math.floor(u * 70) + (kr > 0 ? 1 : 0)) & 1) ? '/' : '\\', blink, SZ + .3);
+      }
+    }
+    spr(ARMS.map(s => glitch ? s.replace(/\S/g, ch => Math.random() > fade ? '#%&@'[Math.floor(Math.random() * 4)] : ch) : s), bx, by, z,
+      (c, j, i) => c === '^' ? K.red : c === '@' ? (ap.awake ? K.blood : 0x2a2e34) : c === '*' ? K.gold : c === '#' && j > 7 ? K.steelD : K.steel, flip);
+    if (ap.awake && ap.ph === 1 && (Math.floor(time * 10) & 1)) text2('!', bx, by - ARMS.length - 2, K.blood, z + 1);
+    // Schwert: unten abgestellt / erhoben / Stich entlang der Treppe
+    const sx0 = bx + dir * 16, tip = ap.len > 0.01;
+    if (!tip) {
+      const up = ap.ph === 1, y0 = Math.round(by) - (up ? 14 : 2);
+      for (let i = 0; i < 18; i++) put(sx0, y0 + (up ? -i : -i + 0), '|', K.steel, z + 1);
+      put(sx0 - 1, y0 - (up ? 0 : 16), '-', K.gold, z + 1); put(sx0 + 1, y0 - (up ? 0 : 16), '-', K.gold, z + 1); put(sx0, y0 - (up ? 0 : 16) - 1, 'o', K.gold, z + 1);
     } else {
-      ar.sword = null;
-      const up = ap.raised;
-      for (let i = 0; i < 15; i++) put(sx0, sy + (up ? -i - 1 : i), i === 0 && !up ? '+' : '|', K.steel, z + 1);
-      if (up) put(sx0, sy, '+', K.gold, z + 1); else put(sx0, sy - 0, '+', K.gold, z + 1);
+      for (let u = 0; u <= ap.len; u += 0.007) {
+        const r = ARM_R + (RM - ARM_R) * Math.min(1, u / 0.08); proj(ar.a - u, r, hS(ar.a) + 14);
+        const zz = SZ > 0 ? SZ + 40 : SZ + .4, last = u + 0.007 > ap.len;
+        put(SX, SY, last ? '<' : u < .02 ? '+' : '=', u < .02 ? K.gold : K.steel, zz); put(SX, SY + 1, last ? '{' : '-', K.steelD, zz);
+      }
     }
   }
 }
+const text2 = (ch, x, y, col, z) => put(x, y, ch, col, z);
 
 // ───────────────────────── Fässer ─────────────────────────
 function drawBarrels() {
   for (const b of barrels) {
     const u = (b.t % b.T) / b.T, hop = b.apex * 4 * u * (1 - u);
-    proj(b.a, RM, hS(b.a)); b.sx = SX; b.sy = SY - hop; b.front = Math.cos(b.a - phi) > 0;
-    if (SX < -24 || SX > COLS + 24) continue;
-    spr(barrelArt(b.rot), SX, SY - hop, SZ + 3, bCol);
-    // Schatten auf der Stufe
-    if (hop > 1) put(SX, SY + 1, '_', mul(K.joint, .6), SZ + 2);
+    proj(b.a, RM, hS(b.a)); b.sx = SX; b.sy = SY - hop; b.front = Math.cos(b.a - phi) > 0; b.art = null;
+    if (SX < -30 || SX > COLS + 30) continue;
+    // Schatten wandert mit: zeigt, wo das Fass wieder aufsetzt
+    const w = Math.round(14 - 7 * hop / b.apex);
+    for (let i = -w; i <= w; i++) put(SX + i, SY + 1, Math.abs(i) > w - 3 ? '-' : '=', 0x1a130d, SZ + 2.5);
+    b.art = barrelArt(b.rot); b.z = SZ + 3; b.x0 = Math.round(SX - 16); b.y0 = Math.round(SY - hop) - b.art.length + 1;
+    spr(b.art, SX, SY - hop, b.z, bCol);
+    if (b.y0 + b.art.length < 3 && SX > 2 && SX < COLS - 3) { const bl = (Math.floor(time * 6) & 1) ? K.fireH : K.fire; put(SX, 2, 'V', bl, 90); put(SX, 3, 'v', bl, 90); put(SX - 1, 2, '\\', bl, 90); put(SX + 1, 2, '/', bl, 90); }
+    lights.push({ x: SX, y: SY - hop - 8, r: 34, i: .5, c: [1, .55, .25] });
+  }
+}
+// Fässer/Rüstungen hinter der Säule als Geisterumriss sichtbar machen (damit man vorausschauen kann)
+function drawGhosts() {
+  for (const b of barrels) {
+    if (!b.art) continue;
+    b.art.forEach((l, j) => { for (let i = 0; i < l.length; i++) {
+      const c = l[i]; if (c === ' ') continue; const x = b.x0 + i, y = b.y0 + j; if (x < 0 || y < 0 || x >= COLS || y >= ROWS) continue;
+      const k = y * COLS + x; if (ZB[k] > b.z + .2 && ZB[k] < 55) { CHB[k] = c; COLB[k] = 0xffa050; }
+    } });
   }
 }
 
@@ -408,6 +441,7 @@ function drawBarrels() {
 function drawPlayer() {
   if (invuln > 0 && state === 'play' && Math.floor(time * 14) & 1) return;
   if (state === 'over') { spr(FALLEN, CX + 2, FY, 60, (c, j, i) => j === 0 || (j === 1 && i > 6 && i < 16) ? HC.g : i < 8 ? HC.G : j === 1 ? HC.m : i < 20 ? HC.w : i < 31 ? HC.d : HC.K); return; }
+  for (let i = -9; i <= 9; i++) put(CX + i, FY + 1, Math.abs(i) > 6 ? '-' : '=', 0x120d09, 59);
   const sN = clamp((spd - BASE) / (VMAX - BASE), 0, 1), blink = (time % 3.6) < 0.14;
   const G = hero(time, wc % 1, state === 'title' ? 0 : sN, blink), x0 = Math.round(CX) - HX, y0 = FY - HGR;
   for (let j = 0; j < HH; j++) for (let i = 0; i < HW; i++) { const c = G[j][i]; if (c) put(x0 + i, y0 + j, c[0], c[1], 60); }
@@ -439,7 +473,7 @@ addEventListener('keyup', e => { if (e.code === 'ArrowRight' || e.code === 'Arro
 
 function start() {
   state = 'play'; phi = 0; ph = hS(phi); maxPhi = 0; spd = BASE; lives = 3; invuln = 0; kb = 0; barrels = []; armors = []; parts = []; pops = [];
-  nextB = 3; armA = 3.5; lastLife = 0;
+  nextB = 3; armA = 3.5; lastLife = 0; nBar = 0; nArm = 0;
 }
 
 // ───────────────────────── Update ─────────────────────────
@@ -466,11 +500,11 @@ function update(dt) {
     // Spawns
     nextB -= dt;
     if (nextB <= 0) {
-      barrels.push({ a: phi + 4.3 + Math.random() * .5, t: Math.random() * 2, T: 1.9 + Math.random() * .3, apex: 46 + Math.random() * 4, rot: 0, v: 0.55 + lv * 0.04 });
+      barrels.push({ n: nBar++, a: phi + 4.3 + Math.random() * .3, t: Math.random() * 2, T: 2.0 + Math.random() * .3, apex: 42 + Math.random() * 3, rot: 0, v: 0.5 + lv * 0.04 });
       nextB = Math.max(1.8, 4.6 - lv * .35) + Math.random() * 1.8;
     }
-    while (phi + 5.2 > armA) {
-      armors.push({ a: (Math.round(armA / STEPA) + .5) * STEPA, amb: Math.random() < .45, on: false, ct: 0, cyc: Math.max(2.5, 3.4 - lv * .1) + Math.random() * .3, wake: 1.4 + Math.random() * .5, sword: null });
+    while (phi + 5.6 > armA) {
+      armors.push({ n: nArm++, a: (Math.round(armA / STEPA) + .5) * STEPA, amb: Math.random() < .45, on: false, ct: 0, cyc: Math.max(2.8, 3.6 - lv * .1) + Math.random() * .3, wake: 1.15 + Math.random() * .35, ap: { len: 0, ph: 0, awake: 0 } });
       armA += Math.max(2.2, 3.4 - lv * .15) + Math.random() * 2.2;
     }
   }
@@ -483,14 +517,16 @@ function update(dt) {
   for (const ar of armors) {
     if (!ar.on && ar.a - phi < ar.wake) ar.on = true;
     if (ar.on) ar.ct += dt;
+    ar.ap = armorPhase(ar);
   }
   if (state === 'play' && invuln <= 0) {
     for (const b of barrels) {
       if (!b.front || b.sx == null) continue;
       if (hit(pr, { x0: b.sx - 9, x1: b.sx + 9, y0: b.sy - 14, y1: b.sy + 1 })) { hurt('AUA! FASS!'); break; }
     }
-    for (const ar of armors) if (ar.sword && hit(pr, ar.sword)) { hurt('AUA! STICH!'); break; }
+    for (const ar of armors) if (ar.ap.len > 0.02 && (!ar.amb || ar.ct > .7) && phi >= ar.a - ar.ap.len - 0.05 && phi <= ar.a + 0.12) { hurt('AUA! STICH!'); break; }
   }
+  for (const m of motes) { m.x += m.vx * dt; m.y += m.vy * dt; if (m.y < -2) { m.y = ROWS + 2; m.x = Math.random() * COLS; } if (m.x < 0) m.x += COLS; if (m.x >= COLS) m.x -= COLS; }
   for (const p of parts) { p.l -= dt; p.x += p.vx * dt; p.y += p.vy * dt; }
   parts = parts.filter(p => p.l > 0);
   for (const p of pops) { p.l -= dt; p.y -= dt * 3; }
@@ -511,17 +547,45 @@ function overlayText() {
   text('TEMPO [' + '|'.repeat(bar) + '.'.repeat(10 - bar) + ']', 2, R2 - 2, bar > 6 ? K.fireH : K.dim);
   for (const p of pops) ctext(p.s, Math.round(p.y), K.blood);
   const frame = (y0, y1, c) => { text('+' + '='.repeat(37) + '+', 5, y0, c); text('+' + '='.repeat(37) + '+', 5, y1, c); for (let y = y0 + 1; y < y1; y++) { text('|', 5, y, c); text('|', 43, y, c); } };
+  const tsp = (rows, x, y, col) => rows.forEach((r, j) => text(r, Math.round(x), y + j, col));
+  const heroT = (x, y, t) => tsp([' o ', ' |\\', (Math.floor(t * 6) & 1) ? '/ \\' : ' | '], x, y, HC.G);
+  // Hinweise im Spiel (nur bei den ersten Fässern/Rüstungen)
+  if (state === 'play') {
+    const b = barrels.find(q => q.n < 3 && q.a > phi - .2 && q.a - phi < 2.2), ar = armors.find(q => q.n < 3 && q.on && q.a > phi - .3 && q.a - phi < 1.4);
+    if (ar) { box(4, 4, 45, 6); ctext('RUESTUNG! Rote Flaeche = Stichzone.', 5, K.blood); ctext('Erst NACH dem Stich hindurch rennen!', 6, K.text); }
+    else if (b) { box(4, 4, 45, 6); ctext('FASS! Wenn es HOCH in der Luft ist,', 5, K.woodL); ctext('laufe unter ihm durch (Schatten = Landung)', 6, K.text); }
+  }
   if (state === 'title') {
-    box(5, 3, 44, 20); frame(3, 20, K.gold);
+    box(3, 2, 46, 53); frame(2, 53, K.gold);
     const art = [' _____ _   _ ____  __  __ ', '|_   _| | | |  _ \\|  \\/  |', '  | | | | | | |_) | |\\/| |', '  | | | |_| |  _ <| |  | |', '  |_|  \\___/|_| \\_\\_|  |_|'];
-    art.forEach((l, i) => ctext(l, 5 + i, K.gold));
-    ctext('~ der endlose Aufstieg ~', 11, K.dim);
-    ctext('MAUS / FINGER GEDRUECKT HALTEN', 13, K.text);
-    ctext('und wischen = schneller rennen', 14, K.text);
-    ctext('FAESSER: unter dem Sprung durch', 16, K.woodL);
-    ctext('RUESTUNGEN: zwischen den Stichen', 17, K.steel);
-    ctext('Rekord: ' + best + ' Stufen', 19, K.dim);
-    if (Math.floor(time * 2) & 1) ctext('[ KLICKEN ZUM START ]', FY2 + 6, K.fireH);
+    art.forEach((l, i) => ctext(l, 4 + i, K.gold));
+    ctext('~ der endlose Aufstieg ~', 10, K.dim);
+    ctext('MAUS / FINGER GEDRUECKT HALTEN', 12, K.text);
+    ctext('und WISCHEN = schneller rennen', 13, K.text);
+    // Demo 1: Fass
+    const t1 = time % 6, pass = t1 < 3 ? 0 : 1, u = (t1 % 3) / 3, bx = 40 - 34 * u, bh = (pass ? 4.2 : 0.8) * Math.abs(Math.sin(3 * Math.PI * u));
+    text('--- 1. FASS ---', 17, 15, K.woodL);
+    text('_'.repeat(36), 7, 24, K.joint);
+    heroT(12, 21, time);
+    tsp(['(O)'], bx, 23 - Math.round(bh), K.woodL); text('=', bx + 1, 24, 0x2a1f14);
+    if (bx < 17 && bx > 7) ctext(pass ? 'DRUNTER DURCH - geschafft!' : 'AUA! zu niedrig - getroffen', 26, pass ? 0x7fe08a : K.blood);
+    else ctext(pass ? 'Fass hoch in der Luft?' : 'Fass noch am Boden?', 26, K.dim);
+    ctext(pass ? '-> JETZT unter ihm durchlaufen' : '-> NICHT durchlaufen, warten', 27, K.text);
+    // Demo 2: Rüstung
+    const t2 = time % 8, wind = t2 < 2.4, stab = t2 >= 2.4 && t2 < 3.2, go = t2 >= 3.2 && t2 < 6.2;
+    text('--- 2. RUESTUNG ---', 15, 30, K.steel);
+    text('_'.repeat(36), 7, 40, K.joint);
+    const hx = go ? 12 + (t2 - 3.2) / 3 * 22 : 12;
+    const zone = '/\\'.repeat(9).slice(0, 18);
+    text(zone, 16, 40 - 0, wind ? ((Math.floor(t2 * 8) & 1) ? K.blood : 0x6a2018) : stab ? 0xff6a4a : 0x4e2418);
+    tsp([' _^_ ', '[' + (wind || stab ? '@@' : '--') + ']', ' ### ', ' |#| '], 33, 36, wind || stab ? K.steel : K.dim);
+    if (wind) text((Math.floor(t2 * 8) & 1) ? '!' : ' ', 35, 34, K.blood);
+    if (stab) text('<' + '='.repeat(17) + '+', 17, 38, K.steel);
+    if (hx < 30) heroT(hx, 37, time);
+    ctext(wind ? '1. AUGEN GLUEHEN: gleich sticht sie!' : stab ? '2. STICH! (rote Zone meiden)' : go ? '3. FREI: jetzt schnell durchrennen!' : '...naechste Runde, Zone wartet', 43, wind ? K.blood : stab ? 0xff6a4a : 0x7fe08a);
+    ctext('Tipp: Fassschatten zeigt die Landung,', 46, K.dim); ctext('Umriss leuchtet hinter der Saeule.', 47, K.dim);
+    ctext('Rekord: ' + best + ' Stufen', 50, K.dim);
+    if (Math.floor(time * 2) & 1) ctext('[ KLICKEN ZUM START ]', 51, K.fireH);
   }
   if (state === 'over') {
     box(5, FY2 - 17, 44, FY2 - 6); frame(FY2 - 17, FY2 - 6, K.blood);
@@ -534,7 +598,8 @@ function overlayText() {
 
 function render() {
   ZB.fill(-1e9); CHB.fill('');
-  drawWall(); drawPillar(); drawStairs(); drawDecor(); drawArmors(); drawBarrels(); drawPlayer();
+  drawWall(); drawPillar(); drawStairs(); drawDecor(); drawArmors(); drawBarrels(); drawPlayer(); drawGhosts();
+  for (const m of motes) put(m.x, m.y, '.', 0x9a8a6a, 70);
   for (const p of parts) put(p.x, p.y, p.ch, p.col, 80);
   lights.push({ x: CX + 4, y: FY - 8, r: 22, i: .45, c: [1, .75, .45] });
   overlayText();
@@ -546,12 +611,12 @@ function render() {
     const i = y * COLS + x, c = CHB[i]; if (c === '' || c === ' ') continue;
     const col = COLB[i], z = ZB[i];
     let r = col >> 16 & 255, g = col >> 8 & 255, b = col & 255;
-    let f = 0.4 + 0.6 * clamp((z + 28) / 48, 0, 1), lr = 0, lg = 0, lb = 0;
+    let f = 0.55 + 0.45 * clamp((z + 28) / 48, 0, 1), lr = 0, lg = 0, lb = 0;
     for (const L of lights) {
       const dx = x - L.x, dy = (y - L.y) * 1.85, d = Math.sqrt(dx * dx + dy * dy); if (d >= L.r) continue;
       const g2 = 1 - d / L.r, w = g2 * g2 * L.i * 1.5; lr += w * L.c[0]; lg += w * L.c[1]; lb += w * L.c[2];
     }
-    const e = Math.min(x, COLS - 1 - x), v = 0.14 + 0.86 * smooth(e / 18), tv = 0.55 + 0.45 * smooth(y / 18), k = v * tv * dimAll;
+    const e = Math.min(x, COLS - 1 - x), v = 0.42 + 0.58 * smooth(e / 12), tv = 0.8 + 0.2 * smooth(y / 14), k = v * tv * dimAll;
     r *= (f + lr) * k; g *= (f + lg) * k; b *= (f + lb) * k;
     if (flash > 0) { const q = flash / .35 * .55; g *= 1 - q; b *= 1 - q; r = Math.min(255, r * (1 + q)); }
     ctx.drawImage(glyph(c, Math.min(255, r) | 0, Math.min(255, g) | 0, Math.min(255, b) | 0), Math.round((x + shx) * cwd), Math.round((y + shy) * chd));
