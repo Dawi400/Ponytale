@@ -292,13 +292,14 @@ function drawDecor() {
 
 // ───────────────────────── Armor-Logik ─────────────────────────
 const LM = 0.5, ARM_R = 22;   // Reichweite des Stichs (rad) und Standort an der Säule
-function armorPhase(ar) { // len = aktuelle Speerlänge in rad; ph 1 ausholen (1 s Vorwarnung), ph 2 Stich; danach erledigt
-  const t = ar.ct;
-  if (!ar.on || t >= 1.6) return { len: 0, ph: 0, awake: 0 };
-  if (t < 1.0) return { len: 0, ph: 1, awake: 1, p: t };
-  if (t < 1.1) return { len: LM * (t - 1.0) / .1, ph: 2, awake: 1 };
-  if (t < 1.35) return { len: LM, ph: 2, awake: 1 };
-  return { len: LM * (1 - (t - 1.35) / .25), ph: 2, awake: 1 };
+function armorPhase(ar) { // wiederholt: 1,2 s Vorwarnung, kurzer Stich, dann ~0,5 s Ruhe
+  if (!ar.on) return { len: 0, ph: 0, awake: 0 };
+  const t = ar.ct % 2.2;
+  if (t < 1.2) return { len: 0, ph: 1, awake: 1, p: t / 1.2 };
+  if (t < 1.3) return { len: LM * (t - 1.2) / .1, ph: 2, awake: 1 };
+  if (t < 1.5) return { len: LM, ph: 2, awake: 1 };
+  if (t < 1.75) return { len: LM * (1 - (t - 1.5) / .25), ph: 2, awake: 1 };
+  return { len: 0, ph: 0, awake: 1 };
 }
 const pRect = () => ({ x0: CX - PW, x1: CX + PW, y0: FY - 12, y1: FY - 1 });
 const hit = (a, b) => a.x0 < b.x1 && a.x1 > b.x0 && a.y0 < b.y1 && a.y1 > b.y0;
@@ -438,7 +439,7 @@ function update(dt) {
       nextB = Math.max(1.8, 4.6 - lv * .35) + Math.random() * 1.8;
     }
     while (phi + 5.6 > armA) {
-      armors.push({ n: nArm++, a: (Math.round(armA / STEPA) + .5) * STEPA, amb: Math.random() < .4, on: false, ct: 0, vt: 0, wake: 1.3 + Math.random() * .1, ap: { len: 0, ph: 0, awake: 0 } });
+      armors.push({ n: nArm++, a: (Math.round(armA / STEPA) + .5) * STEPA, amb: Math.random() < .4, on: false, ct: 0, vt: 0, wake: 2.2 + Math.random() * .2, ap: { len: 0, ph: 0, awake: 0 } });
       armA += Math.max(2.2, 3.4 - lv * .15) + Math.random() * 2.2;
     }
   }
