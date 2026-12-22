@@ -1,0 +1,710 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<title>Der Turm – ASCII-Aufstieg</title>
+<meta name="claude:search" content="Portrait mini game in medieval ASCII-art style. Hold and swipe to run up a spiral staircase, duck under hopping barrels and time your way past stabbing suits of armor. Looks like a dark, torch-lit tower rendered in text characters; an endless runner / arcade game.">
+<style>
+html,body{margin:0;height:100%;background:#050302;overflow:hidden;overscroll-behavior:none;touch-action:none;user-select:none;-webkit-user-select:none}
+body{display:flex;justify-content:center;align-items:center}
+canvas{display:block;touch-action:none;cursor:grab}canvas:active{cursor:grabbing}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script>
+'use strict';
+// ───────────────────────── Konstanten ─────────────────────────
+const COLS = 72, TAU = Math.PI * 2;
+const STEPN = 20, STEPA = TAU / STEPN, STEPH = 2.6, PITCH = STEPH / STEPA;       // 20 Stufen je Umdrehung
+const RP = 19, R0 = 18, R = 33, RM = 26, RW = 43;      // Säule, Stufe innen/außen, Laufbahn, Mauer
+const TILT = 0.36;                                          // leichte Draufsicht
+const BASE = 0.45, VMAX = 2.0;                             // rad/s: Grundtempo / max. Wischtempo
+const PW = 1.5;                                            // halbe Breite der Spieler-Hitbox
+const BEST_KEY = 'turm_best';
+
+// ───────────────────────── Farben ─────────────────────────
+const mul = (c, f) => { const r = Math.min(255, (c >> 16 & 255) * f), g = Math.min(255, (c >> 8 & 255) * f), b = Math.min(255, (c & 255) * f); return (r << 16) | (g << 8) | b | 0; };
+const K = {
+  tA: 0xe6d5aa, tB: 0xc4b38b, lip: 0xd6c7a4, riser: 0x5b5041, skirt: 0x4a4136, joint: 0x6b6050,
+  pil: 0x7a6e5e, pilM: 0x40382e, wall: 0x3e352c, wallM: 0x241e18,
+  wood: 0x9a6a30, woodL: 0xc08a45, iron: 0x8d949b, steel: 0xc3ccd6, steelD: 0x7d8792,
+  red: 0xc0392b, blue: 0x3d6fb5, gold: 0xe3b84a, skin: 0xe0b48a, boot: 0x6b4a2a,
+  fire: 0xffb340, fireH: 0xfff0a0, ember: 0xff7a1a, moon: 0xaec8e8, text: 0xe8dcc0, dim: 0x8a7f6a, blood: 0xd23a2a
+};
+
+// ───────────────────────── Canvas / Puffer ─────────────────────────
+// Prinzip: Szene und Figuren werden als echte Vektorgrafik gezeichnet, danach wandelt ein ASCII-Filter
+// jede Ebene mit eigenem Zeichenraster um. Figuren tragen ihr Raster mit sich, Zeichen überlagern sich leicht.
+const cv = document.getElementById('c'), ctx = cv.getContext('2d');
+const SCENE = document.createElement('canvas'), SG = SCENE.getContext('2d', { willReadFrequently: true });
+const SPR = document.createElement('canvas'), PG = SPR.getContext('2d', { willReadFrequently: true });
+SPR.width = 260; SPR.height = 300;
+const SMP = document.createElement('canvas'), SMC = SMP.getContext('2d', { willReadFrequently: true }); SMP.width = 160; SMP.height = 200;
+let WAS, WZ, PAS, PC0, ROWS, CW, CH, FS, FW, FH, DPR, CX = COLS / 2 - 0.5, FY, WP, HP, FONT, GW, GH, gcache = new Map();
+const UNIT = 390 / COLS;     // Zellbreite, für die alle Figuren gezeichnet sind
+const FINE = 1.5, RMP = ' .,:;-~=+*#%@';
+function resize() {
+  const iw = innerWidth, ih = innerHeight;
+  const W = Math.min(iw, ih * 0.5);
+  DPR = Math.min(2, devicePixelRatio || 1);
+  CW = W / COLS; CH = CW * 1.85; FW = CW / FINE; FH = CH / FINE;
+  ROWS = Math.max(76, Math.floor(ih / CH));
+  const H = ROWS * CH; WP = W; HP = H;
+  cv.style.width = W + 'px'; cv.style.height = H + 'px';
+  cv.width = Math.round(W * DPR); cv.height = Math.round(H * DPR);
+  SCENE.width = Math.round(W); SCENE.height = Math.round(H);
+  const fam = 'ui-monospace,"DejaVu Sans Mono",Menlo,Consolas,"Courier New",monospace';
+  ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.font = '100px ' + fam;
+  const mw = ctx.measureText('M').width / 100;
+  FS = CW / mw;                                   // grobe Schrift (HUD)
+  FONT = `${FW * 2.05 * DPR}px ${fam}`;  // feine Schrift, leicht überlappend
+  GW = Math.ceil(FW * DPR * 1.6); GH = Math.ceil(FH * DPR * 1.6); gcache.clear();
+  FBW = cv.width; FBH = cv.height; FBI = ctx.createImageData(FBW, FBH); FBD = FBI.data; FB32 = new Uint32Array(FBD.buffer);
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  FY = Math.floor(ROWS * 0.78);
+  WAS = new Float32Array(COLS); WZ = new Float32Array(COLS); PAS = new Float32Array(COLS); PC0 = new Float32Array(COLS);
+  for (let x = 0; x < COLS; x++) {
+    const dx = x - CX; WAS[x] = Math.asin(clamp(dx / RW, -.98, .98)); WZ[x] = -Math.sqrt(RW * RW - dx * dx);
+    const s = clamp(dx / RP, -1, 1); PAS[x] = Math.asin(s); PC0[x] = Math.sqrt(1 - s * s);
+  }
+}
+// Bildpuffer: Zeichen werden direkt als Pixel gemischt (nur ihre belegten Punkte). Tausende drawImage-Aufrufe pro Bild wären viel langsamer.
+let FBI, FBD, FB32, FBW, FBH, OX = 0, OY = 0;     // OX/OY: Wackeln bei Treffern
+function glyph(c) {   // belegte Pixel eines Zeichens als [x, y, Deckung, …]
+  let o = gcache.get(c);
+  if (!o) {
+    const g = document.createElement('canvas'); g.width = GW; g.height = GH; const x = g.getContext('2d', { willReadFrequently: true });
+    x.font = FONT; x.textAlign = 'center'; x.textBaseline = 'middle'; x.fillStyle = '#fff'; x.fillText(c, GW / 2, GH / 2 + GH * .04);
+    const d = x.getImageData(0, 0, GW, GH).data; o = [];
+    for (let j = 0; j < GH; j++) for (let i = 0; i < GW; i++) { const a = d[(j * GW + i) * 4 + 3]; if (a > 20) o.push(i, j, a / 255); }
+    gcache.set(c, o = Float32Array.from(o));
+  }
+  return o;
+}
+function blitG(o, x, y, r, g, b, A) {
+  x = Math.round(x) + OX; y = Math.round(y) + OY; if (x <= -GW || y <= -GH || x >= FBW || y >= FBH) return;
+  for (let n = 0; n < o.length; n += 3) {
+    const X = x + o[n], Y = y + o[n + 1]; if (X < 0 || Y < 0 || X >= FBW || Y >= FBH) continue;
+    const k = (Y * FBW + X) * 4, a = o[n + 2] * A; FBD[k] += (r - FBD[k]) * a; FBD[k + 1] += (g - FBD[k + 1]) * a; FBD[k + 2] += (b - FBD[k + 2]) * a;
+  }
+}
+function blitImg(d, w, sw, sh, dx, dy, k, f, A) {   // Bild (Pixel d, Breite w) um k vergrößert und auf f abgedunkelt einmischen
+  const x0 = Math.round(dx * DPR) + OX, y0 = Math.round(dy * DPR) + OY, q = 1 / (k * DPR), nx = Math.floor(sw / q), ny = Math.floor(sh / q);
+  for (let y = Math.max(0, -y0); y < ny && y + y0 < FBH; y++) {
+    const row = (y * q | 0) * w; let l = 0, r = Math.ceil(sw) - 1; if (r >= w) r = w - 1;
+    while (l <= r && !d[(row + l) * 4 + 3]) l++; while (r > l && !d[(row + r) * 4 + 3]) r--;      // leere Ränder überspringen
+    for (let x = Math.max(0, -x0, Math.floor(l / q)), e = Math.min(nx, FBW - x0, Math.ceil((r + 1) / q)); x < e; x++) {
+      const i = (row + (x * q | 0)) * 4; if (!d[i + 3]) continue; const a = d[i + 3] / 255 * A, j = ((y + y0) * FBW + x + x0) * 4;
+      FBD[j] += (d[i] * f - FBD[j]) * a; FBD[j + 1] += (d[i + 1] * f - FBD[j + 1]) * a; FBD[j + 2] += (d[i + 2] * f - FBD[j + 2]) * a;
+    }
+  }
+}
+let OV = [];   // Overlay (HUD, Titel) in grober 48-Spalten-Schrift
+const text = (s, x, y, col) => OV.push({ s, x, y, col });
+const ctext = (s, y, col) => text(s, Math.floor((48 - s.length) / 2), y, col);
+const box = (x0, y0, x1, y1) => OV.push({ box: [x0, y0, x1, y1] });
+const cssCol = c => '#' + (c | 0x1000000).toString(16).slice(1);
+const hh = (a, b) => { let h = (a * 374761393 + b * 668265263) | 0; h = (h ^ (h >>> 13)) * 1274126177 | 0; return ((h ^ (h >>> 16)) >>> 0) / 4294967296; };
+const clamp = (v, a, b) => v < a ? a : v > b ? b : v;
+const smooth = t => { t = clamp(t, 0, 1); return t * t * (3 - 2 * t); };
+addEventListener('resize', resize); resize();
+
+// ASCII-Filter: src-Canvas (Ausschnitt 0,0,sw,sh) -> Zeichen, platziert bei dx,dy (px, gebrochen erlaubt).
+// o: gain Helligkeit, edge Kantenschwelle (0 = aus), under Helligkeit der Grafik unter den Zeichen (0 = aus), tint/tm Farbmischung, dim Abdunklung
+function ascii(src, sw, sh, dx, dy, o) {
+  const sc = o.s || 1, FWs = FW * sc, FHs = FH * sc, nC = Math.ceil(sw / FWs - 1e-6), nR = Math.ceil(sh / FHs - 1e-6);
+  if (SMP.width < nC + 2 || SMP.height < nR + 2) { SMP.width = Math.max(SMP.width, nC + 2); SMP.height = Math.max(SMP.height, nR + 2); }
+  SMC.clearRect(0, 0, nC, nR); SMC.imageSmoothingEnabled = true; SMC.imageSmoothingQuality = 'high';
+  SMC.drawImage(src, 0, 0, nC * FWs / (o.k || 1), nR * FHs / (o.k || 1), 0, 0, nC, nR);
+  const d = SMC.getImageData(0, 0, nC, nR).data, V = new Float32Array(nC * nR), A = o.alpha == null ? 1 : o.alpha;
+  for (let i = 0; i < nC * nR; i++) { const k = i * 4, a = d[k + 3] / 255; V[i] = Math.max(o.floor && a > .5 ? o.floor : 0, (.3 * d[k] + .6 * d[k + 1] + .1 * d[k + 2]) / 255) * (.25 + .75 * a) * (a > .12 ? 1 : 0); }
+  const g = o.gain || 1, dim = o.dim == null ? 1 : o.dim, tr = o.tint >> 16 & 255, tg = o.tint >> 8 & 255, tb = o.tint & 255, tm = o.tm || 0;
+  if (o.under) {   // abgedunkelte Grafik glatt unter die Zeichen legen: Formen bleiben lesbar, Umrisse werden nicht blockig
+    const k = o.k || 1; blitImg(src === MODEL ? MD : src.getContext('2d').getImageData(0, 0, src.width, src.height).data, src.width, sw / k, sh / k, dx, dy, k, o.under, A);
+  }
+  const rx = Math.round(dx * DPR), ry = Math.round(dy * DPR), fw = FWs * DPR, fh = FHs * DPR;
+  for (let j = 0; j < nR; j++) for (let i = 0; i < nC; i++) {
+    const n = j * nC + i, k = n * 4, a = d[k + 3]; if (a < 30) continue;
+    const v = V[n]; let c;
+    if (o.edge && i > 0 && j > 0 && i < nC - 1 && j < nR - 1) {
+      const gx = V[n + 1] - V[n - 1], gy = V[n + nC] - V[n - nC], m = Math.abs(gx) + Math.abs(gy);
+      if (m > o.edge) { const ax = Math.abs(gx), ay = Math.abs(gy); c = ay > 2.4 * ax ? '-' : ax > 2.4 * ay ? '|' : (gx > 0) === (gy > 0) ? '/' : '\\'; }
+    }
+    if (!c) { const ix = Math.min(RMP.length - 1, (clamp(v * g, 0, 1) * RMP.length) | 0); if (ix < (o.min || 1)) continue; c = RMP[ix]; }
+    let r = d[k] * 1.5 * dim, gg = d[k + 1] * 1.5 * dim, b = d[k + 2] * 1.5 * dim;
+    if (tm) { r = r * (1 - tm) + tr * tm * dim; gg = gg * (1 - tm) + tg * tm * dim; b = b * (1 - tm) + tb * tm * dim; }
+    const X = rx + Math.round(i * fw), Y = ry + Math.round(j * fh);
+    blitG(glyph(c), X - (GW - fw) / 2, Y - (GH - fh) / 2, Math.min(255, r), Math.min(255, gg), Math.min(255, b), A);
+  }
+}
+// ───────────────────────── Spielzustand ─────────────────────────
+let state = 'title', phi = 0, ph = 0, spd = BASE, maxPhi = 0, lives = 3, invuln = 0, kb = 0, flash = 0, shake = 0;
+let nBar = 0, nArm = 0, motes = Array.from({ length: 30 }, () => ({ x: Math.random() * COLS, y: Math.random() * 120, vx: (Math.random() - .5) * 3, vy: -1 - Math.random() * 2 })), barrels = [], armors = [], parts = [], pops = [], nextB = 2, armA = 4, wc = 0, time = 0, overT = 0, lastLife = 0;
+let best = +localStorage.getItem(BEST_KEY) || 0;
+const steps = () => Math.max(0, Math.floor(maxPhi / STEPA));
+const level = () => Math.min(8, Math.floor(steps() / 30));
+
+// glatte Stufenhöhe: wie die Figur die Stufen „hochsteigt"
+function hS(a) { return a * PITCH; }
+
+// Welt → Bildschirm (Zellen). Ergebnis in SX/SY/SZ (SZ = Tiefe, größer = näher)
+let SX, SY, SZ;
+function proj(a, r, h) {
+  const d = a - phi; SX = CX + r * Math.sin(d); SZ = r * Math.cos(d);
+  SY = FY - (h - ph) + (SZ - RM) * TILT;
+}
+
+// ───────────────────────── Grafik: Figuren (Vektor) ─────────────────────────
+const HC = { G: 0x3f9150 };
+const PX = x => (x + .5) * CW, PY = y => (y + .5) * CH;
+const rg = c => `rgb(${c >> 16 & 255},${c >> 8 & 255},${c & 255})`;
+const shade = (c, f) => `rgb(${Math.min(255, (c >> 16 & 255) * f) | 0},${Math.min(255, (c >> 8 & 255) * f) | 0},${Math.min(255, (c & 255) * f) | 0})`;
+function lin(g, x0, y0, x1, y1, a, b) { const l = g.createLinearGradient(x0, y0, x1, y1); l.addColorStop(0, a); l.addColorStop(1, b); return l; }
+
+// Waldläuferin, Füße bei (0,0), schaut nach rechts, ~100 px hoch
+function heroGfx(g, t, c, s, blink) {
+  const th = c * TAU, run = .55 + .45 * s, sw = Math.sin(th), co = Math.cos(th), bob = Math.abs(co) * 3 * run, ln = s * 4, hy = -42 - bob, sy = -75 - bob;
+  g.save(); g.lineCap = 'round'; g.lineJoin = 'round';
+  const leg = (side, dark) => {
+    const p = th + (side > 0 ? 0 : Math.PI), fx = Math.sin(p) * 11 * run, fy = -Math.max(0, Math.cos(p)) * 8 * run, kx = (fx + 0) / 2 + 6, ky = (hy + fy) / 2;
+    g.strokeStyle = dark ? '#1c1d27' : '#2b2d3a'; g.lineWidth = 8; g.beginPath(); g.moveTo(0, hy); g.lineTo(kx, ky); g.lineTo(fx, fy - 12); g.stroke();
+    g.fillStyle = dark ? '#d5d2c8' : '#fbfaf4'; g.beginPath(); g.arc(kx + 1, ky, 4.5, 0, 7); g.fill();
+    g.strokeStyle = dark ? '#3a2616' : '#5a3a20'; g.lineWidth = 10; g.beginPath(); g.moveTo(fx, fy - 18); g.lineTo(fx, fy - 4); g.stroke();
+    g.fillStyle = dark ? '#3a2616' : '#6a4526'; g.beginPath(); g.ellipse(fx + 4, fy - 2, 9, 4.5, 0, 0, 7); g.fill();
+    g.strokeStyle = '#b08a4a'; g.lineWidth = 2; g.beginPath(); g.moveTo(fx - 5, fy - 19); g.lineTo(fx + 5, fy - 19); g.stroke();
+  };
+  // Bogen auf dem Rücken
+  g.strokeStyle = '#7a4c22'; g.lineWidth = 3.5; g.beginPath(); g.arc(-8 + ln / 2, -58 - bob, 26, -2.5, -.7); g.stroke();
+  g.strokeStyle = '#e8dcc0'; g.lineWidth = 1; g.beginPath(); g.moveTo(-8 + ln / 2 - 26 * Math.cos(2.5) * -1, -58 - bob - 26 * Math.sin(2.5)); g.lineTo(-8 + ln / 2 + 26 * Math.cos(.7), -58 - bob - 26 * Math.sin(.7)); g.stroke();
+  leg(-1, true);
+  // Umhang (Blattmuster, weht nach hinten)
+  const fl = s * 14 + 3 * sw;
+  g.fillStyle = lin(g, -30, sy, 0, -20, '#2a7a3a', '#4fb35a');
+  g.beginPath(); g.moveTo(ln - 4, sy + 2); g.bezierCurveTo(-8 - fl * .5, sy + 4, -22 - fl, -58, -26 - fl, -34 - bob * .5);
+  g.lineTo(-20 - fl * .8, -37); g.lineTo(-19 - fl, -28); g.lineTo(-12 - fl * .6, -33); g.lineTo(-11 - fl * .6, -23); g.lineTo(-3, -42 - bob); g.closePath(); g.fill();
+  g.strokeStyle = '#8be08f'; g.lineWidth = 1; g.beginPath(); g.moveTo(ln - 6, sy + 4); g.quadraticCurveTo(-12 - fl * .6, -58, -20 - fl, -36); g.stroke();
+  // Arm hinten
+  const arm = (side, dark) => {
+    // Oberarm 15, Unterarm 14 lang; Ellbogen beim Rennen stärker gebeugt
+    const a = (side > 0 ? -sw : sw) * .8 * run, b = a + .25 + .7 * s, ex = ln + Math.sin(a) * 15, ey = sy + 5 + Math.cos(a) * 15, hx = ex + Math.sin(b) * 14, hy2 = ey + Math.cos(b) * 14;
+    const seg = (c, w, x0, y0, x1, y1) => { g.strokeStyle = c; g.lineWidth = w; g.beginPath(); g.moveTo(x0, y0); g.lineTo(x1, y1); g.stroke(); };
+    seg('#1a140e', 10, ln, sy + 5, ex, ey); seg('#1a140e', 9, ex, ey, hx, hy2);                    // Kontur, sonst verschwindet der Arm vor dem Hemd
+    seg(dark ? '#2a7a3a' : '#46b85a', 6.5, ln, sy + 5, ex, ey); seg(dark ? '#4a2e18' : '#8a5a2e', 5.5, ex, ey, hx, hy2);
+    g.fillStyle = dark ? '#c9a07a' : '#ffd8b0'; g.beginPath(); g.arc(hx, hy2, 3.8, 0, 7); g.fill();
+  };
+  arm(-1, true);
+  // Rumpf
+  g.fillStyle = lin(g, -12, 0, 12, 0, '#cfc6b0', '#fbf6ea'); g.beginPath(); g.roundRect ? g.roundRect(ln / 2 - 9.5, sy + 2, 19, 35, 6) : g.rect(ln / 2 - 9.5, sy + 2, 19, 35); g.fill();
+  g.strokeStyle = 'rgba(120,110,90,.55)'; g.lineWidth = 1; for (let k = 0; k < 4; k++) { g.beginPath(); g.arc(ln / 2 - 4 + (k & 1) * 8, sy + 10 + k * 5, 4, .2, 2.9); g.stroke(); }
+  g.fillStyle = '#6a4220'; g.fillRect(ln / 2 - 9.5, -48 - bob, 19, 5); g.fillStyle = '#e3b84a'; g.fillRect(ln / 2 + 1, -49 - bob, 5, 7);
+  g.strokeStyle = '#5a3818'; g.lineWidth = 3; g.beginPath(); g.moveTo(ln / 2 - 9, sy + 3); g.lineTo(ln / 2 + 9, -47 - bob); g.stroke();
+  leg(1, false);
+  // Schal aus Blättern
+  g.fillStyle = '#4fb35a'; g.beginPath(); g.ellipse(ln + 1, sy + 1, 11, 5, -.1, 0, 7); g.fill(); g.fillStyle = '#8be08f'; g.beginPath(); g.ellipse(ln + 4, sy - 1, 5, 2.5, -.2, 0, 7); g.fill();
+  arm(1, false);
+  // Kopf: um den Hals verkleinert
+  const hx = ln + 3, hyc = sy - 17;
+  g.translate(hx, sy + 1); g.scale(.68, .68); g.translate(-hx, -sy - 1);
+  g.fillStyle = '#3e9a4e'; g.beginPath(); g.ellipse(hx - 8, hyc + 2, 14, 17, 0, 0, 7); g.fill();                         // Haar hinten
+  g.fillStyle = '#f2c9a0'; g.beginPath(); g.moveTo(hx - 12, hyc - 2); g.lineTo(hx - 29, hyc - 12 - sw * 1.5); g.lineTo(hx - 12, hyc + 6); g.fill();   // spitzes Ohr
+  g.fillStyle = '#e9a98a'; g.beginPath(); g.moveTo(hx - 13, hyc); g.lineTo(hx - 23, hyc - 8 - sw); g.lineTo(hx - 13, hyc + 4); g.fill();
+  g.fillStyle = lin(g, hx - 14, hyc - 14, hx + 14, hyc + 16, '#ffe0c0', '#e8b890'); g.beginPath(); g.arc(hx, hyc, 17, 0, 7); g.fill();
+  g.fillStyle = '#46b85a'; g.beginPath(); g.moveTo(hx - 18, hyc + 2); g.bezierCurveTo(hx - 22, hyc - 24, hx + 14, hyc - 28, hx + 17, hyc - 6);   // Haarkappe
+  g.lineTo(hx + 17, hyc - 8); g.lineTo(hx + 9, hyc - 3); g.lineTo(hx + 8, hyc - 11); g.lineTo(hx + 0, hyc - 4); g.lineTo(hx - 5, hyc - 11); g.lineTo(hx - 8, hyc - 1); g.closePath(); g.fill();
+  g.fillStyle = '#8be08f'; g.beginPath(); g.ellipse(hx - 2, hyc - 17, 9, 3, -.2, 0, 7); g.fill();
+  if (blink) { g.strokeStyle = '#2a1e1e'; g.lineWidth = 2; g.beginPath(); g.moveTo(hx + 6, hyc + 3); g.lineTo(hx + 13, hyc + 3); g.stroke(); }
+  else { g.fillStyle = '#1e2430'; g.beginPath(); g.ellipse(hx + 10.5, hyc + 3, 2.4, 3.2, 0, 0, 7); g.fill(); g.fillStyle = '#fff'; g.beginPath(); g.arc(hx + 11.2, hyc + 2, .9, 0, 7); g.fill(); }
+  g.fillStyle = 'rgba(240,120,120,.55)'; g.beginPath(); g.ellipse(hx + 11, hyc + 10, 4, 2.4, 0, 0, 7); g.fill();
+  g.strokeStyle = '#8a4a3a'; g.lineWidth = 1.4; g.beginPath(); g.moveTo(hx + 13, hyc + 12); g.quadraticCurveTo(hx + 15, hyc + 13, hx + 16, hyc + 11); g.stroke();
+  g.restore();
+}
+
+// ───────────────────────── 3D-Modelle (Ritter, Fass) ─────────────────────────
+// Kleiner Software-Renderer mit Tiefenpuffer: die Modelle drehen sich um ihre eigene Achse, passend zum Standort auf der Wendeltreppe.
+// Modellachsen: x seitlich, y hoch, z = Blickrichtung (Ritter) bzw. Fassachse. Einheit = px bei 390 px Breite.
+const MW = 270, MH = 300, MX = 135, MY = 245, PT = .34;      // Bildgröße, Fußpunkt, Draufsicht
+const MODEL = document.createElement('canvas'), MG = MODEL.getContext('2d', { willReadFrequently: true }); MODEL.width = MW; MODEL.height = MH;
+const MIMG = MG.createImageData(MW, MH), MD = MIMG.data, MZ = new Float32Array(MW * MH), MP = new Uint8Array(MW * MH);
+let mC = 1, mS = 0, mLean = 0, mPart = 0;
+function m3begin(yaw, lean) { mC = Math.cos(yaw); mS = Math.sin(yaw); mLean = lean || 0; mPart = 0; MD.fill(0); MZ.fill(-1e9); MP.fill(0); }
+const m3pt = p => { const z = p[2] + p[1] * mLean; return [p[0] * mC + z * mS, p[1], -p[0] * mS + z * mC]; };
+// Material: c Farbe, m Metallglanz 0..1, e Eigenleuchten 0..1
+function m3tri(A, B, C, mat) {
+  const ax = MX + A[0], ay = MY - A[1] + A[2] * PT, bx = MX + B[0], by = MY - B[1] + B[2] * PT, cx = MX + C[0], cy = MY - C[1] + C[2] * PT;
+  const ar = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax); if (Math.abs(ar) < .01) return;
+  const ux = B[0] - A[0], uy = B[1] - A[1], uz = B[2] - A[2], vx = C[0] - A[0], vy = C[1] - A[1], vz = C[2] - A[2];
+  let nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx; const nl = Math.hypot(nx, ny, nz) || 1; nx /= nl; ny /= nl; nz /= nl;
+  if (ny * PT + nz < 0) { nx = -nx; ny = -ny; nz = -nz; }
+  const dif = Math.max(0, -.46 * nx + .62 * ny + .63 * nz), sp = Math.pow(Math.max(0, -.27 * nx + .5 * ny + .82 * nz), 14) * mat.m;
+  const f = mat.e + (1 - mat.e) * (.2 + .82 * dif), s = sp * 120, r = Math.min(255, (mat.c >> 16 & 255) * f + s), g = Math.min(255, (mat.c >> 8 & 255) * f + s), b = Math.min(255, (mat.c & 255) * f + s);
+  const da = A[2] + A[1] * PT, db = B[2] + B[1] * PT, dc = C[2] + C[1] * PT;
+  const x0 = Math.max(0, Math.floor(Math.min(ax, bx, cx))), x1 = Math.min(MW - 1, Math.ceil(Math.max(ax, bx, cx))), y0 = Math.max(0, Math.floor(Math.min(ay, by, cy))), y1 = Math.min(MH - 1, Math.ceil(Math.max(ay, by, cy)));
+  for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
+    const w1 = ((x - ax) * (cy - ay) - (y - ay) * (cx - ax)) / ar, w2 = ((bx - ax) * (y - ay) - (by - ay) * (x - ax)) / ar;
+    if (w1 < -.01 || w2 < -.01 || w1 + w2 > 1.01) continue;
+    const z = da + (db - da) * w1 + (dc - da) * w2, i = y * MW + x; if (z <= MZ[i]) continue;
+    MZ[i] = z; MP[i] = mPart; const k = i * 4; MD[k] = r; MD[k + 1] = g; MD[k + 2] = b; MD[k + 3] = 255;
+  }
+}
+const m3quad = (a, b, c, d, mat) => { m3tri(a, b, c, mat); m3tri(a, c, d, mat); };
+// Schlauch entlang path [[x,y,z,a,b],…]: elliptische Ringe, a quer (Richtung ref), b senkrecht dazu
+function tube(path, seg, mat, ref) {
+  mPart++; let prev = null;
+  for (let i = 0; i < path.length; i++) {
+    const p = path[i], q0 = path[Math.max(0, i - 1)], q1 = path[Math.min(path.length - 1, i + 1)];
+    let tx = q1[0] - q0[0], ty = q1[1] - q0[1], tz = q1[2] - q0[2]; const tl = Math.hypot(tx, ty, tz) || 1; tx /= tl; ty /= tl; tz /= tl;
+    const R0_ = ref || [1, 0, 0], dt = R0_[0] * tx + R0_[1] * ty + R0_[2] * tz; let ux = R0_[0] - tx * dt, uy = R0_[1] - ty * dt, uz = R0_[2] - tz * dt; const ul = Math.hypot(ux, uy, uz) || 1; ux /= ul; uy /= ul; uz /= ul;
+    const vx = ty * uz - tz * uy, vy = tz * ux - tx * uz, vz = tx * uy - ty * ux, ring = [];
+    for (let j = 0; j < seg; j++) { const an = j / seg * TAU, ca = Math.cos(an) * p[3], sa = Math.sin(an) * p[4]; ring.push(m3pt([p[0] + ux * ca + vx * sa, p[1] + uy * ca + vy * sa, p[2] + uz * ca + vz * sa])); }
+    if (prev) for (let j = 0; j < seg; j++) { const k = (j + 1) % seg; m3quad(prev[j], prev[k], ring[k], ring[j], typeof mat === 'function' ? mat(i - 1, j) : mat); }
+    prev = ring;
+  }
+}
+function ball(x, y, z, rx, ry, rz, mat, seg) { const p = []; for (let i = 0; i <= 6; i++) { const t = -Math.PI / 2 + i / 6 * Math.PI, c = Math.max(.02, Math.cos(t)); p.push([x, y + Math.sin(t) * ry, z, rx * c, rz * c]); } tube(p, seg || 10, mat); }
+function cloth(fn, nu, nv, mat) { mPart++; const P = []; for (let v = 0; v <= nv; v++) { P.push([]); for (let u = 0; u <= nu; u++) P[v].push(m3pt(fn(u / nu, v / nv))); } for (let v = 0; v < nv; v++) for (let u = 0; u < nu; u++) m3quad(P[v][u], P[v][u + 1], P[v + 1][u + 1], P[v + 1][u], mat((u + .5) / nu, (v + .5) / nv)); }
+function m3end() {   // dunkle Trennlinien zwischen Bauteilen, danach in das Canvas
+  for (let y = 2; y < MH - 2; y++) for (let x = 2; x < MW - 2; x++) {
+    const i = y * MW + x, p = MP[i]; if (!p) continue; const z = MZ[i];
+    for (const o of [1, -1, 2, -2, MW, -MW]) if (MP[i + o] && MP[i + o] !== p && MZ[i + o] > z + 1.2) { const k = i * 4; MD[k] *= .3; MD[k + 1] *= .3; MD[k + 2] *= .3; break; }
+  }
+  MG.putImageData(MIMG, 0, 0);
+}
+const STEEL = { c: 0xb9c2cc, m: 1, e: 0 }, STEEL2 = { c: 0x8f99a5, m: .8, e: 0 }, DARK = { c: 0x2a2d35, m: .2, e: 0 }, MAIL = { c: 0x6a2f38, m: .2, e: .1 }, LEATHER = { c: 0x7a5a2c, m: .1, e: .1 }, GOLDM = { c: 0xf0bf4a, m: .8, e: .35 }, LINEN = { c: 0xd8cba8, m: 0, e: .12 }, STRIPE = { c: 0xc03325, m: 0, e: .3 }, PLUME = { c: 0xd8301f, m: .1, e: .35 };
+const mix3 = (a, b, t) => [0, 1, 2].map(i => a[i] + (b[i] - a[i]) * t);
+const BLADE = 78, KOFF = .1;    // Klingenlänge; Ritter steht KOFF rad hinter seiner Stichzone, damit die Spitze ihr Ende trifft
+// yaw 0 = Blick zum Betrachter, -90° = Profil nach links. pose: raise 0..1 (Warnung), stab 0..1; sway bewegt Helmbusch/Tuch
+function knightModel(yaw, raise, stab, awake, sway) {
+  m3begin(yaw, .1 * stab - .04 * raise);
+  for (const s of [-1, 1]) {
+    const x = 12 * s, fz = s > 0 ? 5 + 9 * stab : -4 - 6 * stab;            // Schrittstellung, beim Stich Ausfallschritt
+    tube([[x, 5, fz - 8, 4, 4], [x, 6, fz, 6, 6], [x, 4, fz + 10, 5.5, 4], [x + s, 2, fz + 20, .6, 1]], 8, STEEL);
+    tube([[x, 6, fz, 6, 6], [x, 14, fz, 5.5, 6], [x, 28, fz - 2, 8, 9], [x, 38, fz * .8, 7, 7]], 10, STEEL);
+    tube([[x, 45, fz * .7, 8, 8], [x * .98, 60, fz * .4, 11, 11.5], [x * .9, 76, 0, 11, 12]], 10, i => i ? STEEL2 : STEEL);
+    ball(x, 42, fz * .8 + 3, 9.5, 7.5, 9, STEEL); ball(x + 7 * s, 42, fz * .8 + 1, 4, 5.5, 5, GOLDM, 8);
+    tube([[15 * s, 58, 3, 7, 10], [16 * s, 70, 3, 9, 12], [13 * s, 82, 1, 8, 11]], 10, STEEL2);   // Beintasche
+  }
+  // Rockschöße hinten (lang) und Schurz vorne (kurz), Leinen mit roten Streifen
+  cloth((u, v) => { const a = (u - .5) * 3.3, r = 17 + 11 * v + Math.sin(u * 19 + sway) * 1.8 * v; return [Math.sin(a) * r, 80 - 64 * v - Math.abs(u - .5) * 6 * v, -Math.cos(a) * r * .85 - 3 * v]; }, 16, 10, (u, v) => (v > .78 && v < .9) ? STRIPE : LINEN);
+  cloth((u, v) => [(u - .5) * (19 + 5 * v), 80 - 42 * v, 14 + 4 * v + Math.sin(u * 15 + sway) * 1.5 * v], 10, 9, (u, v) => (v > .66 && v < .78) || v > .89 ? STRIPE : LINEN);
+  // Brustpanzer mit schrägen Platten, Halsberge, Gürtel
+  tube([[0, 82, 0, 16, 12], [0, 90, 0, 17.5, 14], [0, 98, 1, 20, 16.5], [0, 107, 1.5, 22, 17.5], [0, 116, 0, 22, 15.5], [0, 124, -1, 14, 11]], 18, (i, j) => (i + (j >> 1)) % 3 ? STEEL : STEEL2);
+  tube([[0, 79, 0, 17.5, 13.5], [0, 86, 0, 17.5, 13.5]], 16, LEATHER); ball(0, 82.5, 14, 4.5, 4.5, 2.5, GOLDM, 8);
+  tube([[0, 121, -1, 15, 12.5], [0, 127, 0, 11, 11], [0, 132, 0, 9.5, 10]], 14, STEEL);
+  for (const s of [-1, 1]) {
+    ball(25 * s, 116, -1, 13.5, 10, 14, STEEL, 12); tube([[29 * s, 113, -1, 10.5, 12.5], [32 * s, 102, -1, 9, 11]], 10, STEEL2);
+    ball(15 * s, 113, 15, 5.5, 5.5, 3, GOLDM, 8);
+  }
+  // Helm: Glocke, spitzes Visier, Sehschlitz, glühende Augen
+  tube([[0, 129, 0, 8.5, 10], [0, 137, 1, 11, 12.5], [0, 147, 0, 11.5, 13], [0, 155, -1, 9, 10.5], [0, 161, -2, 2, 3]], 14, STEEL);
+  tube([[0, 130, 5, 6, 6], [0, 137, 8, 9, 9], [0, 143, 6, 10, 9]], 12, STEEL2);
+  const arc = (a, y, r) => [Math.sin(a) * r * .92, y, Math.cos(a) * r + .8];
+  cloth((u, v) => arc((u - .5) * 2.5, 151 - 8 * v, 14), 10, 1, () => DARK);
+  if (awake) { const E = { c: 0xff3020, m: 0, e: 1 }; for (const s of [-1, 1]) cloth((u, v) => arc(.5 * s + (u - .5) * .55, 151 - 7 * v, 14.8), 3, 1, () => E); }
+  // Helmbusch weht nach hinten
+  for (const k of [-1, 0, 1]) { const w = Math.sin(sway + k) * 3; tube([[0, 160, -2, 2, 2], [k * 3, 170 - Math.abs(k) * 2, -9, 3.5, 4.5], [k * 6 + w, 169 - Math.abs(k) * 5, -22, 4, 5], [k * 8 + w * 1.6, 158 - Math.abs(k) * 6 + w, -35, .6, 1]], 7, PLUME); }
+  // Arme. Schwertarm (+x) blendet zwischen Ruhe, Ausholen und Stich
+  const pose = (a, b, c) => mix3(mix3(a, b, raise), c, stab);
+  const limb = (S, E, H) => { tube([[...S, 7, 7], [...mix3(S, E, .9), 6, 6]], 9, MAIL); ball(E[0], E[1], E[2], 7.5, 7.5, 7.5, STEEL, 9); tube([[...mix3(E, H, .1), 6, 6], [...mix3(E, H, .7), 5.5, 5.5], [...mix3(E, H, .72), 8, 8], [...H, 5, 5]], 9, STEEL); ball(H[0], H[1], H[2], 5.8, 5.8, 5.8, STEEL2, 8); };
+  limb([-26, 112, 0], [-34, 95, -4 - 8 * stab], [-32, 77, 5 - 16 * stab]);
+  const H = pose([35, 82, 14], [36, 141, -2], [24, 100, 28]), E = pose([36, 97, -4], [43, 119, -12], [33, 104, 8]);
+  limb([26, 112, 0], E, H);
+  let D = pose([.12, -.62, .75], [-.06, .93, .3], [-.1, -.46, .88]); const dl = Math.hypot(...D); D = D.map(v => v / dl);
+  const at = t => [H[0] + D[0] * t, H[1] + D[1] * t, H[2] + D[2] * t], ref = [1, .15, -1], hot = raise > .5 && stab < .1;
+  const BL = { c: hot ? 0xffd9c8 : 0xf4f9ff, m: 1, e: stab > .05 ? 1 : .72 }, BE = { c: hot ? 0xff7a5a : 0xaec4dc, m: 1, e: .6 };
+  tube([[...at(8), 8, 2.8], [...at(20), 7.2, 2.6], [...at(BLADE - 16), 6, 2.2], [...at(BLADE), .3, .3]], 4, (i, j) => j & 1 ? BL : BE, ref);
+  tube([[...at(-10), 2.4, 2.4], [...at(6), 2.4, 2.4]], 6, LEATHER, ref); ball(...at(-11), 3.4, 3.4, 3.4, GOLDM, 6);
+  { const u = 1 / Math.hypot(...ref), t = ref[0] * D[0] + ref[1] * D[1] + ref[2] * D[2], G = ref.map((v, i) => (v - D[i] * t) * u), c = at(7), e = s => [c[0] + G[0] * s, c[1] + G[1] * s, c[2] + G[2] * s];
+    tube([[...e(-17), 3.2, 3.2], [...e(-6), 2.4, 2.4], [...e(6), 2.4, 2.4], [...e(17), 3.2, 3.2]], 6, GOLDM, D); }
+  m3end();
+}
+// Fass: liegender Zylinder mit Bauch; yaw = Winkel auf der Treppe (0 = Stirnseite zum Betrachter), rot = Rollwinkel
+function barrelModel(yaw, rot) {
+  m3begin(yaw); const HL = 38, SEG = 28, WD = [{ c: 0xc98a42, m: .1, e: .05 }, { c: 0x8f531e, m: .1, e: .05 }], HOOP = { c: 0x9aa4b0, m: 1, e: .05 }, LID = [{ c: 0xe0ac62, m: 0, e: .15 }, { c: 0xb87c38, m: 0, e: .15 }];
+  const rad = z => 41 - 12 * (z / HL) * (z / HL), zs = [-38, -33, -28, -19, -14, -5, 5, 14, 19, 28, 33, 38], cs = [];
+  for (let j = 0; j <= SEG; j++) { const a = rot + j / SEG * TAU; cs.push([Math.cos(a), Math.sin(a)]); }
+  const at = (j, r, z) => m3pt([cs[j][0] * r, 41 + cs[j][1] * r, z]);
+  for (let i = 0; i < zs.length - 1; i++) { const zm = Math.abs(zs[i] + zs[i + 1]) / 2, hoop = (zm > 28 && zm < 33) || (zm > 15 && zm < 18), k = hoop ? 1.5 : 0; mPart = hoop ? 2 : 1;
+    for (let j = 0; j < SEG; j++) m3quad(at(j, rad(zs[i]) + k, zs[i]), at(j + 1, rad(zs[i]) + k, zs[i]), at(j + 1, rad(zs[i + 1]) + k, zs[i + 1]), at(j, rad(zs[i + 1]) + k, zs[i + 1]), hoop ? HOOP : WD[(j >> 1) & 1]); }
+  for (const s of [-1, 1]) {
+    mPart = 3 + s; const z = s * (HL - 4), r = rad(HL) - 3, c = Math.cos(rot), n = Math.sin(rot);
+    for (let j = 0; j < SEG; j++) m3quad(at(j, rad(HL), s * HL), at(j + 1, rad(HL), s * HL), at(j + 1, r, z), at(j, r, z), WD[1]);
+    const P = (x, y, zz) => m3pt([x * c - y * n, 41 + x * n + y * c, zz]);      // Deckelbretter und Querriegel rollen mit
+    for (let q = -3; q < 3; q++) { const w = r / 3, xa = q * w, xb = xa + w - 1.3, ya = Math.sqrt(Math.max(0, r * r - xa * xa)), yb = Math.sqrt(Math.max(0, r * r - xb * xb)); m3quad(P(xa, -ya, z), P(xb, -yb, z), P(xb, yb, z), P(xa, ya, z), LID[q & 1]); }
+    mPart = 6 + s; m3quad(P(-r * .93, -4.5, z + s * 2), P(r * .93, -4.5, z + s * 2), P(r * .93, 4.5, z + s * 2), P(-r * .93, 4.5, z + s * 2), { c: 0x6e4218, m: 0, e: .1 });
+    ball(0, 41, z + s * 3, 5, 5, 2, GOLDM, 8);
+  }
+  m3end();
+}
+// ───────────────────────── Grafik: Szene (Vektor) ─────────────────────────
+function courses(g, cols, ang, zc, bw, bh, base, sh0, sh1) { // Mauerwerk spaltenweise, Fugen folgen der Krümmung
+  for (let x = 0; x < COLS; x++) {
+    const zz = zc(x), U0 = ang(x), yb = FY + ph + (zz - RM) * TILT, sh = sh0(x);
+    if (sh <= 0) continue;
+    for (let r = Math.floor((yb - ROWS) / bh) - 1; r <= Math.ceil(yb / bh); r++) {
+      const off = (r & 1) * (bw / 2), u = U0 + off, bi = Math.floor(u / bw), id = hh(bi, r), top = yb - (r + 1) * bh;
+      g.fillStyle = shade(base, sh * (.8 + .4 * id));
+      g.fillRect(x * CW, top * CH, CW + .7, bh * CH + .7);
+      g.fillStyle = 'rgba(8,5,3,.55)'; g.fillRect(x * CW, (top + bh - .28) * CH, CW + .7, .28 * CH);
+      if (u - bi * bw < 1.1) g.fillRect(x * CW, top * CH, CW * .7, bh * CH);
+      if (id < .18) { g.fillStyle = 'rgba(0,0,0,.18)'; g.fillRect(x * CW, (top + .6) * CH, CW + .5, (bh - 1.2) * CH); }
+    }
+  }
+}
+function strips(g, front) {
+  const a0 = Math.floor((phi - 3.2) / 0.03) * 0.03, a1 = phi + (FY + 20) / PITCH + 1;
+  for (let a = a0; a < a1; a += 0.03) {
+    const am = a + .015, cs = Math.cos(am - phi); if ((cs >= 0) !== front) continue;
+    const ha = hS(a), hb = hS(a + .035), k = Math.floor(am / STEPA), colT = k & 1 ? K.tB : K.tA, f = front ? .85 + .45 * cs : .3;
+    const P = (aa, r, h) => { const d = aa - phi, z = r * Math.cos(d); return [PX(CX + r * Math.sin(d)), PY(FY - (h - ph) + (z - RM) * TILT)]; };
+    const p0 = P(a, R, ha), p1 = P(a + .035, R, hb), p2 = P(a + .035, R0, hb), p3 = P(a, R0, ha);
+    if (Math.max(p0[1], p2[1]) < -40 || Math.min(p0[1], p3[1]) > HP + 60) continue;
+    g.fillStyle = shade(colT, f); g.beginPath(); g.moveTo(p0[0], p0[1]); g.lineTo(p1[0], p1[1]); g.lineTo(p2[0], p2[1]); g.lineTo(p3[0], p3[1]); g.closePath(); g.fill();
+    if (front) { g.fillStyle = shade(K.skirt, f * 1.05); g.beginPath(); g.moveTo(p0[0], p0[1]); g.lineTo(p1[0], p1[1]); g.lineTo(p1[0], p1[1] + 3.4 * CH); g.lineTo(p0[0], p0[1] + 3.4 * CH); g.fill(); g.fillStyle = shade(K.lip, f); g.fillRect(Math.min(p0[0], p1[0]), Math.min(p0[1], p1[1]) - 1, Math.abs(p1[0] - p0[0]) + 1.2, 2.4); }
+    if (Math.floor(a / STEPA + 1e-9) !== Math.floor((a + .03) / STEPA + 1e-9)) { g.strokeStyle = 'rgba(30,20,10,.85)'; g.lineWidth = 2; g.beginPath(); g.moveTo(p0[0], p0[1]); g.lineTo(p3[0], p3[1]); g.stroke(); }
+    else if (!front && Math.floor(a / STEPA) !== Math.floor((a - .03) / STEPA)) { g.strokeStyle = K.wood ? 'rgba(154,106,48,.5)' : '#fff'; g.lineWidth = 3; g.beginPath(); g.moveTo(p0[0], p0[1] - 2.2 * CH); g.lineTo(p0[0], p0[1]); g.stroke(); }
+  }
+}
+const glow = (g, x, y, r, rgb, a) => { const gr = g.createRadialGradient(x, y, 1, x, y, r); gr.addColorStop(0, `rgba(${rgb},${a})`); gr.addColorStop(1, `rgba(${rgb},0)`); g.fillStyle = gr; g.fillRect(x - r, y - r, r * 2, r * 2); };
+function drawScene(g) {
+  g.globalCompositeOperation = 'source-over';
+  g.fillStyle = '#0a0705'; g.fillRect(0, 0, WP, HP);
+  courses(g, 0, x => (phi + Math.PI - WAS[x]) * RW, x => WZ[x], 22, 3.6, K.wall, x => .62, 0);
+  const lights = [];
+  // Fenster und Banner an der Mauer
+  const m0 = Math.floor((ph - (ROWS - FY) - 30) / 36) - 1, m1 = Math.ceil((ph + FY + 30) / 36) + 1;
+  for (let m = m0; m <= m1; m++) for (let t = 0; t < 2; t++) {
+    const al = m * 2.399 + t * 3.3, hgt = m * 36 + 14 + t * 17, dd = (((al - phi) % TAU) + TAU) % TAU; if (dd < 1.9 || dd > 4.4) continue;
+    const sx = CX + RW * Math.sin(dd), sz = RW * Math.cos(dd), sy = FY - (hgt - ph) + (sz - RM) * TILT, x = PX(sx), y = PY(sy);
+    if (t === 0) { g.save(); g.translate(x, y); g.fillStyle = '#2a2018'; g.beginPath(); g.moveTo(-34, 0); g.lineTo(-34, -90); g.arc(0, -90, 34, Math.PI, 0); g.lineTo(34, 0); g.fill();
+      g.fillStyle = lin(g, 0, -120, 0, 0, '#9ec2f0', '#4a6896'); g.beginPath(); g.moveTo(-27, -4); g.lineTo(-27, -90); g.arc(0, -90, 27, Math.PI, 0); g.lineTo(27, -4); g.fill();
+      g.strokeStyle = '#2a2018'; g.lineWidth = 3; g.beginPath(); g.moveTo(0, -4); g.lineTo(0, -118); g.moveTo(-27, -70); g.lineTo(27, -70); g.stroke(); g.restore(); lights.push([x, y - 70, 120, '150,190,255', .35]); }
+    else { g.save(); g.translate(x, y); g.fillStyle = '#6a2a14'; g.fillRect(-26, -118, 52, 6); g.fillStyle = lin(g, 0, -112, 0, -8, '#c0392b', '#8a2418'); g.beginPath(); g.moveTo(-23, -112); g.lineTo(23, -112); g.lineTo(23, -20); g.lineTo(0, -4); g.lineTo(-23, -20); g.fill();
+      g.fillStyle = '#e3b84a'; g.beginPath(); g.moveTo(0, -96); g.lineTo(11, -70); g.lineTo(0, -44); g.lineTo(-11, -70); g.fill(); g.restore(); }
+  }
+  strips(g, false);
+  // Säule
+  courses(g, 0, x => (phi + PAS[x]) * RP, x => RP * PC0[x], 14, 3, K.pil, x => PC0[x] > 0 && Math.abs(x - CX) <= RP ? .3 + .55 * PC0[x] : 0, 0);
+  for (let x = Math.ceil(CX - RP); x <= CX + RP; x++) { if (x < 0 || x >= COLS || PC0[x] <= 0) continue; const yb = FY + ph + (RP * PC0[x] - RM) * TILT, sh = .4 + .6 * PC0[x];
+    for (let m = Math.floor((yb - ROWS) / 60) - 1; m <= Math.ceil(yb / 60); m++) { g.fillStyle = shade(0xb89a50, sh); g.fillRect(x * CW, (yb - 60 * m - 5) * CH, CW + .7, 5 * CH); g.fillStyle = shade(0x6a5428, sh); g.fillRect(x * CW, (yb - 60 * m - 3) * CH, CW + .7, CH); } }
+  strips(g, true);
+  // Stichzonen der Rüstungen
+  for (const ar of armors) {
+    const ap = ar.ap; if (!ap.awake || ar.a - phi < -0.7 || ar.a - phi > 4) continue;
+    const bl = ap.ph === 1 ? ((Math.floor(time * (4 + ap.p * 8)) & 1) ? '255,58,42' : '110,32,24') : ap.ph === 2 ? '255,106,74' : '90,40,28';
+    const P = (u, r) => { const d = ar.a - u - phi, z = r * Math.cos(d); return [PX(CX + r * Math.sin(d)), PY(FY - (hS(ar.a - u) - ph) + (z - RM) * TILT)]; };
+    const za = knightVis(ar) * clamp((ar.a - phi + .7) / .4, 0, 1);
+    g.fillStyle = `rgba(${bl},${(ap.ph === 0 ? .3 : .6) * za})`; g.beginPath();
+    const u0 = Math.max(.02, ar.a - phi - 1.5); if (u0 >= LM) continue;                // nicht durch die Säule hindurch zeigen
+    for (let u = u0; u <= LM; u += .02) { const p = P(u, RM - 7); u === u0 ? g.moveTo(p[0], p[1]) : g.lineTo(p[0], p[1]); }
+    for (let u = LM; u >= u0; u -= .02) { const p = P(u, RM + 7); g.lineTo(p[0], p[1]); }
+    g.fill(); g.strokeStyle = `rgba(${bl},${.9 * za})`; g.lineWidth = 2.4;
+    for (let u = Math.max(.04, u0); u < LM; u += .06) { const a = P(u, RM - 7), b = P(u + .03, RM + 7); g.beginPath(); g.moveTo(a[0], a[1]); g.lineTo(b[0], b[1]); g.stroke(); }
+  }
+  // Schatten unter den Fässern
+  for (const b of barrels) { if (b.sx == null) continue; const hop = b.hop || 0, w = (9 - 4 * hop / b.apex) * CW; g.fillStyle = 'rgba(0,0,0,.6)'; g.beginPath(); g.ellipse(PX(b.sx), PY(b.gy + 0.4), w, 2.6 * CH * .8, 0, 0, 7); g.fill(); }
+  g.beginPath(); g.fillStyle = 'rgba(0,0,0,.5)'; g.ellipse(PX(CX), PY(FY + .3), 7 * CW, 1.1 * CH, 0, 0, 7); g.fill();
+  // Fackeln auf der Säule
+  parts = parts.filter(p => p.l > 0);
+  const kT0 = Math.floor((ph - (ROWS - FY) - 6) / STEPH / 9) - 1, kT1 = Math.ceil((ph + FY + 6) / STEPH / 9) + 1;
+  for (let j = kT0; j <= kT1; j++) {
+    const kk = j * 9 + 4, a = (kk + .5) * STEPA, h = kk * STEPH + 20, d = Math.cos(a - phi); if (d < 0.1) continue;
+    proj(a, RP + 1.6, h); const x = PX(SX), y = PY(SY), fl = .85 + .15 * Math.sin(time * 13 + j * 3) + .08 * Math.sin(time * 31 + j);
+    g.fillStyle = '#6a4a2a'; g.fillRect(x - 3, y - 28, 6, 30); g.fillStyle = '#3a2a18'; g.fillRect(x - 9, y - 30, 18, 5);
+    g.fillStyle = lin(g, 0, y - 66 * fl, 0, y - 30, '#ffe9a0', '#ff8a1a'); g.beginPath(); g.moveTo(x - 8, y - 30); g.quadraticCurveTo(x - 12, y - 52 * fl, x + Math.sin(time * 9 + j) * 3, y - 70 * fl); g.quadraticCurveTo(x + 12, y - 50 * fl, x + 8, y - 30); g.fill();
+    g.fillStyle = '#fff6c8'; g.beginPath(); g.ellipse(x, y - 40, 3.5, 9 * fl, 0, 0, 7); g.fill();
+    lights.push([x, y - 44, 150 * fl, '255,160,60', .5]);
+    if (Math.random() < .25) parts.push({ x: SX + (Math.random() - .5) * 4, y: SY - 7, vx: (Math.random() - .5) * 4, vy: -7 - Math.random() * 5, l: 1, ch: Math.random() < .5 ? '.' : "'", col: K.ember });
+  }
+  g.globalCompositeOperation = 'lighter';
+  for (const l of lights) glow(g, l[0], l[1], l[2], l[3], l[4]);
+  glow(g, PX(CX) + 20, PY(FY - 7), 120, '255,190,120', .16);
+  g.globalCompositeOperation = 'source-over';
+}
+// ───────────────────────── Armor-Logik ─────────────────────────
+const LM = 0.5, ARM_R = 28;   // Reichweite des Stichs (rad) und Standort (weit genug außen, dass die Schulter nicht in der Säule steckt)
+function armorPhase(ar) { // wiederholt: 1,2 s Vorwarnung, kurzer Stich, dann ~0,5 s Ruhe
+  if (!ar.on) return { len: 0, ph: 0, awake: 0 };
+  const t = ar.ct % 2.2;
+  if (t < 1.2) return { len: 0, ph: 1, awake: 1, p: t / 1.2 };
+  if (t < 1.3) return { len: LM * (t - 1.2) / .1, ph: 2, awake: 1 };
+  if (t < 1.5) return { len: LM, ph: 2, awake: 1 };
+  if (t < 1.75) return { len: LM * (1 - (t - 1.5) / .25), ph: 2, awake: 1 };
+  return { len: 0, ph: 0, awake: 1 };
+}
+const pRect = () => ({ x0: CX - PW, x1: CX + PW, y0: FY - 9, y1: FY - 1 });
+const hit = (a, b) => a.x0 < b.x1 && a.x1 > b.x0 && a.y0 < b.y1 && a.y1 > b.y0;
+// ───────────────────────── Figuren platzieren ─────────────────────────
+let marks = [];
+function placeBarrels() {
+  marks = [];
+  for (const b of barrels) {
+    const u = (b.t % b.T) / b.T, hop = b.apex * 4 * u * (1 - u);
+    proj(b.a, RM, hS(b.a)); b.hop = hop; b.gy = SY; b.sx = SX; b.sy = SY - hop; b.front = Math.cos(b.a - phi) > 0;
+    if (SX > 2 && SX < COLS - 3 && b.sy - 9 < 0) marks.push({ x: SX, c: (Math.floor(time * 6) & 1) ? K.fireH : K.fire });
+  }
+}
+// Figur in eigenem Raster: draw(g) zeichnet mit Füßen bei (0,0); (ax,ay) = Fußpunkt auf dem Bildschirm
+function sprite(draw, ax, ay, bw, bh, o) {
+  const k = CW / UNIT, pad = 10;
+  PG.setTransform(1, 0, 0, 1, 0, 0); PG.clearRect(0, 0, SPR.width, SPR.height);
+  PG.save(); PG.translate(bw / 2, bh - pad); draw(PG); PG.restore();
+  ascii(SPR, bw * k, bh * k, ax - bw / 2 * k, ay - (bh - pad) * k, Object.assign({ k }, o));
+}
+const SOPT = { floor: .3, gain: 1.25, edge: .5, under: .55 };
+// 3D-Modell im eigenen Raster; (ax,ay) = Fußpunkt auf dem Bildschirm
+const blitModel = (ax, ay, o) => { const k = CW / UNIT; ascii(MODEL, MW * k, MH * k, ax - MX * k, ay - MY * k, Object.assign({ k }, o)); };
+// Sichtbarkeit 0..1: weit hinten im Dunkeln weich ein-/ausblenden, die Säule selbst verdeckt per clipPillar; Überraschungs-Ritter zusätzlich über Zeit
+const knightVis = ar => { const d = ar.a + KOFF - phi; return smooth((2.9 - d) / .9) * smooth((d + 2.9) / .9) * (ar.amb ? smooth(ar.vt / 1.1) : 1); };
+const KALPHA = .8;    // Deckkraft der Ritter
+// Alles, was räumlich hinter der Säule liegt, aus dem Modell schneiden (x0, z0 = Standort relativ zur Säulenmitte)
+function clipPillar(x0, z0) {
+  for (let x = 0; x < MW; x++) {
+    const wx = x0 + (x - MX) / UNIT; if (Math.abs(wx) >= RP) continue; const zp = Math.sqrt(RP * RP - wx * wx);
+    for (let y = 0; y < MH; y++) { const i = y * MW + x; if (MP[i] && z0 + (MZ[i] + (y - MY) * PT) / (1 + PT * PT) / UNIT < zp) MD[i * 4 + 3] = 0; }
+  }
+  MG.putImageData(MIMG, 0, 0);
+}
+function drawKnight(ar) {
+  const d = ar.a + KOFF - phi; proj(ar.a + KOFF, ARM_R, hS(ar.a + KOFF)); if (SX < -20 || SX > COLS + 20 || SY < -4 || SY > ROWS + 30) return;
+  const vis = knightVis(ar); if (vis < .02) return;
+  const ap = ar.ap, stab = ap.len / LM, raise = ap.ph === 1 ? smooth(ap.p * 2.5) : ap.ph === 2 ? 1 - stab : 0;
+  // Blick die Treppe hinab: am rechten Rand von vorn, vor der Säule im Profil, danach von hinten
+  knightModel(d - Math.PI / 2, ap.ph === 2 && ar.ct % 2.2 > 1.5 ? 0 : raise, stab, ap.awake, Math.floor(time * 6) * .8);
+  clipPillar(SX - CX, SZ);
+  blitModel(PX(SX), PY(SY), Object.assign({}, SOPT, { tint: 0xa8b4c8, tm: .5 * (1 - vis), alpha: KALPHA * vis }));
+}
+function drawBarrel(b, ghost) {
+  if (b.sx == null || b.sx < -20 || b.sx > COLS + 20 || b.sy < -4) return;
+  barrelModel(b.a - phi, b.rot);
+  blitModel(PX(b.sx), PY(b.sy), ghost ? { gain: 1.2, edge: .3, tint: 0xffa050, tm: .75, alpha: .6 } : SOPT);
+}
+function drawHero() {
+  if (invuln > 0 && state === 'play' && Math.floor(time * 14) & 1) return;
+  const sN = clamp((spd - BASE) / (VMAX - BASE), 0, 1), blink = (time % 3.6) < 0.14;
+  if (state === 'over') { sprite(g => { g.translate(8, 0); g.rotate(-1.45); heroGfx(g, time, 0, 0, true); }, PX(CX) + 10, PY(FY) + 2, 240, 120, Object.assign({}, SOPT, { alpha: .85 })); return; }
+  sprite(g => { g.scale(1.3, 1.3); heroGfx(g, time, wc % 1, state === 'title' ? 0 : sN, blink); }, PX(CX), PY(FY) + 4, 130, 170, { floor: .3, gain: 1.5, edge: .45, under: .55, alpha: .85 });
+}
+// Steingeländer an der Außenkante der Treppe, vor allen Figuren: Pfosten mit Lücken und dicker Handlauf mit sichtbarer Oberseite
+const RAILH = 3.6, RAILW = 2;    // Höhe und Dicke in Zellen
+function drawRail(g) {
+  g.globalCompositeOperation = 'source-over'; g.clearRect(0, 0, WP, HP);
+  const P = (a, r, h) => { const d = a - phi, z = r * Math.cos(d); return [PX(CX + r * Math.sin(d)), PY(FY - (hS(a) + h - ph) + (z - RM) * TILT)]; };
+  const face = (a, b, q, c) => { const A = P(a, q[0], q[1]), B = P(b, q[0], q[1]), C = P(b, q[2], q[3]), D = P(a, q[2], q[3]);
+    if (Math.max(A[1], B[1], C[1], D[1]) < 0 || Math.min(A[1], B[1], C[1], D[1]) > HP) return;
+    g.fillStyle = c; g.beginPath(); g.moveTo(A[0], A[1]); g.lineTo(B[0], B[1]); g.lineTo(C[0], C[1]); g.lineTo(D[0], D[1]); g.fill(); };
+  const n0 = Math.floor((phi - TAU * 1.3) / STEPA), n1 = Math.ceil((phi + TAU * 2) / STEPA), ro = R + RAILW;
+  for (let n = n0; n <= n1; n++) {
+    const a = n * STEPA, cs = Math.cos(a + STEPA / 2 - phi); if (cs < .05) continue; const f = .45 + .5 * cs, e = .012;
+    face(a + .1, a + .2, [ro - .5, 0, ro - .5, RAILH - .9], shade(0x8a8274, f)); face(a + .2, a + .235, [ro - .5, 0, ro - .5, RAILH - .9], shade(0x4a453c, f));   // Pfosten mit Schattenseite
+    face(a, a + STEPA + e, [ro, 0, ro, .5], shade(0x6e675a, f));                                    // Sockel
+    face(a, a + STEPA + e, [ro, RAILH - 1, ro, RAILH], shade(n & 1 ? 0x8f8778 : 0x857d6e, f));    // Handlauf vorn
+    face(a, a + STEPA + e, [R, RAILH, ro, RAILH], shade(0xc4bba6, f));                               // Oberseite
+    face(a, a + .012, [ro, RAILH - 1, ro, RAILH], shade(0x3a352c, f));                             // Fuge
+  }
+}
+function drawParticles() {
+  for (const p of parts) blitG(glyph(p.ch), p.x * CW * DPR, p.y * CH * DPR, p.col >> 16 & 255, p.col >> 8 & 255, p.col & 255, clamp(p.l, 0, 1));
+  for (const m of motes) blitG(glyph('.'), m.x * CW * DPR, m.y * CH * DPR, 154, 138, 106, .6);
+}
+// ───────────────────────── Eingabe ─────────────────────────
+let dragging = false, lastX = 0, moves = [], vKey = 0, pend = 0, relV = 0;
+let btns = [];   // klickbare Felder in 48-Spalten-Koordinaten, jedes Bild neu gesetzt
+function menu() {
+  if (state !== 'title') best = Math.max(best, steps()), localStorage.setItem(BEST_KEY, best);
+  state = 'title'; phi = 0; ph = hS(0); maxPhi = 0; spd = BASE; lives = 3; invuln = 0; kb = 0; barrels = []; armors = []; parts = []; pops = [];
+}
+cv.addEventListener('pointerdown', e => {
+  const r = cv.getBoundingClientRect(), OVS = COLS / 48, px = (e.clientX - r.left) / (r.width / 48), py = (e.clientY - r.top) / (OVS * CH);
+  const b = btns.find(q => px >= q.x0 && px <= q.x1 && py >= q.y0 && py <= q.y1);
+  if (b) { b.act(); return; }
+  cv.setPointerCapture(e.pointerId); dragging = true; lastX = e.clientX; moves = [];
+  if (state === 'title' || (state === 'over' && overT > 1)) start();
+});
+cv.addEventListener('pointermove', e => {
+  if (!dragging) return;
+  const evs = e.getCoalescedEvents ? e.getCoalescedEvents() : [e];
+  for (const q of (evs.length ? evs : [e])) { const dx = q.clientX - lastX; moves.push([q.timeStamp, dx]); if (dx > 0) pend += dx / CW / RM; lastX = q.clientX; }
+});
+const up = () => { if (dragging) { const v = swipeSpeed(); if (v > .6) relV = v; } dragging = false; moves = []; pend = 0; };
+cv.addEventListener('pointerup', up); cv.addEventListener('pointercancel', up); cv.addEventListener('lostpointercapture', up);
+cv.addEventListener('contextmenu', e => e.preventDefault());
+// Wischtempo = zurückgelegte Strecke der letzten 150 ms (maus-/touch-unabhängig), in rad/s der Laufbahn
+function swipeSpeed() {
+  if (!dragging) return 0;
+  const now = performance.now(); while (moves.length && now - moves[0][0] > 150) moves.shift();
+  let px = 0; for (const m of moves) px += m[1];
+  return px / (cv.clientWidth / COLS) / 0.15 / RM;   // vorzeichenbehaftet: rechts = vorwärts, links = bremsen
+}
+addEventListener('keydown', e => { if (e.code === 'Escape' || e.code === 'KeyM') { if (state !== 'title') menu(); return; } if (e.code === 'ArrowRight' || e.code === 'ArrowLeft' || e.code === 'Space') { vKey = 1.5; if (state !== 'play' && !e.repeat) { if (state === 'title' || overT > 1) start(); } e.preventDefault(); } });
+addEventListener('keyup', e => { if (e.code === 'ArrowRight' || e.code === 'ArrowLeft' || e.code === 'Space') vKey = 0; });
+
+function start() {
+  state = 'play'; phi = 0; ph = hS(phi); maxPhi = 0; spd = BASE; lives = 3; invuln = 0; kb = 0; barrels = []; armors = []; parts = []; pops = [];
+  nextB = 3; armA = 3.5; lastLife = 0; nBar = 0; nArm = 0;
+}
+
+// ───────────────────────── Update ─────────────────────────
+function hurt(msg) {
+  if (invuln > 0 || state !== 'play') return;
+  lives--; invuln = 1.7; kb = 0.9; flash = .35; shake = .4; spd = BASE;
+  pops.push({ s: msg, y: FY / (COLS / 48) - 6, l: 1 });
+  if (lives <= 0) { state = 'over'; overT = 0; best = Math.max(best, steps()); localStorage.setItem(BEST_KEY, best); }
+}
+function update(dt) {
+  time += dt; flash = Math.max(0, flash - dt); shake = Math.max(0, shake - dt); invuln = Math.max(0, invuln - dt);
+  if (state === 'over') { overT += dt; spd *= Math.exp(-dt * 4); } else {
+    const v = swipeSpeed(), brake = dragging && v < -.5;
+    let want = clamp(Math.max(BASE, v, vKey), BASE, VMAX); if (brake) want = BASE * .2;
+    if (relV) { spd = Math.max(spd, Math.min(VMAX * 1.15, relV * 1.1)); relV = 0; }   // Schub beim Loslassen, klingt über das normale Nachführen ab
+    spd += (want - spd) * Math.min(1, dt * (brake ? 14 : want > spd ? 9 : 3));
+  }
+  const sp = state === 'title' ? BASE : spd;
+  if (kb > 0) { const d = Math.min(kb, 3 * dt); kb -= d; phi -= d; pend = 0; } else if (dragging && state === 'play' && pend > 1e-4) { const t = Math.min(pend * Math.min(1, dt * 30), VMAX * 1.4 * dt); phi += Math.max(t, BASE * dt); pend -= t; } else { phi += sp * dt; if (!dragging) pend = 0; }
+  ph = hS(phi); maxPhi = Math.max(maxPhi, phi); wc += sp * RM * dt / 14;
+  if (state === 'title') return;
+
+  const lv = level(), pr = pRect();
+  if (state === 'play') {
+    if (steps() - lastLife >= 80 && lives < 3) { lives++; lastLife = steps(); pops.push({ s: '+ LEBEN', y: FY / (COLS / 48) - 6, l: 1.2 }); }
+    // Spawns
+    nextB -= dt;
+    if (nextB <= 0) {
+      barrels.push({ n: nBar++, a: phi + 5.3 + Math.random() * .3, t: Math.random() * 2, T: 1.8 + Math.random() * .3, apex: 21 + Math.random() * 2, rot: 0, v: 0.5 + lv * 0.04 });
+      nextB = Math.max(1.8, 4.6 - lv * .35) + Math.random() * 1.8;
+    }
+    while (phi + 5.6 > armA) {
+      armors.push({ n: nArm++, a: (Math.round(armA / STEPA) + .5) * STEPA, amb: Math.random() < .4, on: false, ct: 0, vt: 0, wake: 2.2 + Math.random() * .2, ap: { len: 0, ph: 0, awake: 0 } });
+      armA += Math.max(2.2, 3.4 - lv * .15) + Math.random() * 2.2;
+    }
+  }
+  for (const b of barrels) {
+    b.a -= b.v * dt; const t0 = b.t; b.t += dt; b.rot += b.v * dt * RM / 9;
+    if (Math.floor(t0 / b.T) !== Math.floor(b.t / b.T) && b.sx > 0 && b.sx < COLS) for (let i = 0; i < 6; i++) parts.push({ x: b.sx + (Math.random() - .5) * 10, y: b.sy + 1, vx: (Math.random() - .5) * 14, vy: -2 - Math.random() * 4, l: .5, ch: '.,\''[i % 3], col: K.joint });
+  }
+  barrels = barrels.filter(b => b.a > phi - 2.8);
+  armors = armors.filter(a => a.a > phi - 2.8);
+  for (const ar of armors) {
+    if (ar.amb && ar.a - phi < 2.0) ar.vt += dt;
+    if (!ar.on && ar.a - phi < ar.wake) ar.on = true;
+    if (ar.on) ar.ct += dt;
+    ar.ap = armorPhase(ar);
+  }
+  if (state === 'play' && invuln <= 0) {
+    for (const b of barrels) {
+      if (!b.front || b.sx == null) continue;
+      if (hit(pr, { x0: b.sx - 5, x1: b.sx + 5, y0: b.sy - 8, y1: b.sy + 1 })) { hurt('AUA! FASS!'); break; }
+    }
+    for (const ar of armors) if (ar.ap.len > 0.02 && phi >= ar.a - ar.ap.len - 0.05 && phi <= ar.a + 0.12) { hurt('AUA! STICH!'); break; }
+  }
+  for (const m of motes) { m.x += m.vx * dt; m.y += m.vy * dt; if (m.y < -2) { m.y = ROWS + 2; m.x = Math.random() * COLS; } if (m.x < 0) m.x += COLS; if (m.x >= COLS) m.x -= COLS; }
+  for (const p of parts) { p.l -= dt; p.x += p.vx * dt; p.y += p.vy * dt; }
+  parts = parts.filter(p => p.l > 0);
+  for (const p of pops) { p.l -= dt; p.y -= dt * 3; }
+  pops = pops.filter(p => p.l > 0);
+  if (state === 'play' && sp > 1.0 && Math.random() < sp * dt * 6) parts.push({ x: CX - 4, y: FY, vx: -16, vy: -3, l: .35, ch: '.', col: K.joint });
+}
+
+function overlayText() {
+  OV = [];
+  const OVS = COLS / 48, FY2 = Math.floor(FY / OVS), R2 = Math.floor(ROWS / OVS);
+  text(Array(Math.max(0, lives)).fill('\u2665').join(' '), 2, 1, K.blood);
+  const sc = String(steps()).padStart(4, '0') + ' STUFEN'; text(sc, 48 - sc.length - 2, 1, K.text);
+  btns = [];
+  for (const m of marks) text('\\v/', Math.round(m.x / OVS) - 1, 3, m.c);
+  if (state === 'play') { text('[ MENUE ]', 20, 1, K.dim); btns.push({ x0: 17, x1: 31, y0: 0, y1: 3, act: menu }); }
+  const bar = Math.round(clamp((spd - BASE) / (VMAX - BASE), 0, 1) * 10);
+  text('TEMPO [' + '|'.repeat(bar) + '.'.repeat(10 - bar) + ']', 2, R2 - 2, bar > 6 ? K.fireH : K.dim);
+  for (const p of pops) ctext(p.s, Math.round(p.y), K.blood);
+  const frame = (y0, y1, c) => { text('+' + '='.repeat(37) + '+', 5, y0, c); text('+' + '='.repeat(37) + '+', 5, y1, c); for (let y = y0 + 1; y < y1; y++) { text('|', 5, y, c); text('|', 43, y, c); } };
+  const tsp = (rows, x, y, col) => rows.forEach((r, j) => text(r, Math.round(x), y + j, col));
+  const heroT = (x, y, t) => tsp([' o ', ' |\\', (Math.floor(t * 6) & 1) ? '/ \\' : ' | '], x, y, HC.G);
+  // Hinweise im Spiel (nur bei den ersten Fässern/Rüstungen)
+  if (state === 'play') {
+    const b = barrels.find(q => q.n < 3 && q.a > phi - .2 && q.a - phi < 2.2), ar = armors.find(q => q.n < 3 && q.a > phi - .3 && q.a - phi < 1.9 && q.ct < 1.7);
+    if (ar) { box(4, 4, 45, 6); ctext('RUESTUNG! Rote Flaeche = Stichzone.', 5, K.blood); ctext('Nicht hetzen: erst NACH dem Stich rein!', 6, K.text); }
+    else if (b) { box(4, 4, 45, 6); ctext('FASS! Wenn es HOCH in der Luft ist,', 5, K.woodL); ctext('laufe unter ihm durch (Schatten = Landung)', 6, K.text); }
+  }
+  if (state === 'title') {
+    box(3, 1, 46, 47); frame(1, 47, K.gold);
+    const art = [' _____ _   _ ____  __  __ ', '|_   _| | | |  _ \\|  \\/  |', '  | | | | | | |_) | |\\/| |', '  | | | |_| |  _ <| |  | |', '  |_|  \\___/|_| \\_\\_|  |_|'];
+    art.forEach((l, i) => ctext(l, 3 + i, K.gold));
+    ctext('~ der endlose Aufstieg ~', 9, K.dim);
+    ctext('MAUS / FINGER GEDRUECKT HALTEN', 11, K.text);
+    ctext('RECHTS = rennen, LINKS = bremsen', 12, K.text);
+    // Demo 1: Fass
+    const t1 = time % 6, pass = t1 < 3 ? 0 : 1, u = (t1 % 3) / 3, bx = 40 - 34 * u, bh = (pass ? 4.2 : 0.8) * Math.abs(Math.sin(3 * Math.PI * u));
+    text('--- 1. FASS ---', 17, 14, K.woodL);
+    text('_'.repeat(36), 7, 22, K.joint);
+    heroT(12, 19, time);
+    tsp(['(O)'], bx, 21 - Math.round(bh), K.woodL); text('=', bx + 1, 22, 0x2a1f14);
+    if (bx < 17 && bx > 7) ctext(pass ? 'DRUNTER DURCH - geschafft!' : 'AUA! zu niedrig - getroffen', 24, pass ? 0x7fe08a : K.blood);
+    else ctext(pass ? 'Fass hoch in der Luft?' : 'Fass noch am Boden?', 24, K.dim);
+    ctext(pass ? '-> JETZT unter ihm durchlaufen' : '-> NICHT durchlaufen, warten', 25, K.text);
+    // Demo 2: Rüstung
+    const t2 = time % 8, wind = t2 < 2.4, stab = t2 >= 2.4 && t2 < 3.2, go = t2 >= 3.2 && t2 < 6.2;
+    text('--- 2. RUESTUNG ---', 15, 28, K.steel);
+    text('_'.repeat(36), 7, 36, K.joint);
+    const hx = go ? 12 + (t2 - 3.2) / 3 * 22 : 12;
+    const zone = '/\\'.repeat(9).slice(0, 18);
+    text(zone, 16, 36, wind ? ((Math.floor(t2 * 8) & 1) ? K.blood : 0x6a2018) : stab ? 0xff6a4a : 0x4e2418);
+    tsp([' _^_ ', '[' + (wind || stab ? '@@' : '--') + ']', ' ### ', ' |#| '], 33, 32, wind || stab ? K.steel : K.dim);
+    if (wind) text((Math.floor(t2 * 8) & 1) ? '!' : ' ', 35, 30, K.blood);
+    if (stab) text('<' + '='.repeat(17) + '+', 17, 34, K.steel);
+    if (hx < 30) heroT(hx, 33, time);
+    ctext(wind ? '1. AUGEN GLUEHEN: gleich sticht sie!' : stab ? '2. STICH! (rote Zone meiden)' : go ? '3. FREI: jetzt schnell durchrennen!' : '...naechste Runde, Zone wartet', 38, wind ? K.blood : stab ? 0xff6a4a : 0x7fe08a);
+    ctext('Tipp: Schatten zeigt die Landung,', 41, K.dim); ctext('Umriss leuchtet hinter der Saeule.', 42, K.dim);
+    ctext('Rekord: ' + best + ' Stufen', 44, K.dim);
+    if (Math.floor(time * 2) & 1) ctext('[ KLICKEN ZUM START ]', 45, K.fireH);
+  }
+  if (state === 'over') {
+    box(5, FY2 - 17, 44, FY2 - 2); frame(FY2 - 17, FY2 - 2, K.blood);
+    ctext('D U   B I S T', FY2 - 15, K.dim); ctext('G E F A L L E N', FY2 - 13, K.blood);
+    ctext(steps() + ' Stufen erklommen', FY2 - 11, K.text);
+    ctext('Rekord: ' + best, FY2 - 9, steps() >= best ? K.gold : K.dim);
+    if (overT > 1) { ctext('[ NOCHMAL ]', FY2 - 7, (Math.floor(time * 2) & 1) ? K.fireH : K.text); ctext('[ MENUE ]', FY2 - 4, K.dim); btns.push({ x0: 16, x1: 33, y0: FY2 - 5, y1: FY2 - 2.5, act: menu }); }
+  }
+}
+
+function render() {
+  OX = shake > 0 ? Math.round((Math.random() - .5) * 5 * DPR) : 0; OY = shake > 0 ? Math.round((Math.random() - .5) * 5 * DPR) : 0;
+  placeBarrels(); drawScene(SG);
+  FB32.fill(0xff030406);
+  const dimAll = state === 'play' ? 1 : .6;
+  ascii(SCENE, WP, HP, 0, 0, { s: [1.3, 1.6, 2][qual], gain: 1.05, min: 2, edge: .55, dim: dimAll * .85 });
+  // hinter der Säule: gedimmt, orange Geisterumriss damit man vorausschauen kann
+  for (const b of barrels) if (!b.front) drawBarrel(b, true);
+  for (const ar of armors) if (Math.cos(ar.a + KOFF - phi) < 0) drawKnight(ar);
+  for (const ar of armors) if (Math.cos(ar.a + KOFF - phi) >= 0) drawKnight(ar);
+  for (const b of barrels) if (b.front) drawBarrel(b, false);
+  drawHero();
+  drawRail(SG); ascii(SCENE, WP, HP, 0, 0, { s: [1, 1.2, 1.5][qual], gain: 1.2, edge: .5, under: .5, dim: dimAll * .75, alpha: .7 * dimAll });   // SCENE ist hier schon ausgewertet und frei
+  drawParticles();
+  ctx.putImageData(FBI, 0, 0);
+  // Randverlauf links/rechts
+  const vg = ctx.createLinearGradient(0, 0, cv.width, 0); vg.addColorStop(0, 'rgba(6,4,3,.9)'); vg.addColorStop(.17, 'rgba(6,4,3,0)'); vg.addColorStop(.83, 'rgba(6,4,3,0)'); vg.addColorStop(1, 'rgba(6,4,3,.9)');
+  ctx.fillStyle = vg; ctx.fillRect(0, 0, cv.width, cv.height);
+  const vt = ctx.createLinearGradient(0, 0, 0, cv.height * .12); vt.addColorStop(0, 'rgba(6,4,3,.7)'); vt.addColorStop(1, 'rgba(6,4,3,0)'); ctx.fillStyle = vt; ctx.fillRect(0, 0, cv.width, cv.height * .12);
+  if (flash > 0) { ctx.fillStyle = `rgba(255,40,30,${flash / .35 * .35})`; ctx.fillRect(0, 0, cv.width, cv.height); }
+  overlayText();
+  const cwd = CW * DPR, chd = CH * DPR, OVS = COLS / 48;
+  ctx.font = `bold ${FS * OVS * DPR}px ui-monospace,"DejaVu Sans Mono",Menlo,Consolas,"Courier New",monospace`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  for (const o of OV) {
+    if (o.box) { ctx.fillStyle = 'rgba(8,5,3,.93)'; const [a, b, c, d] = o.box; ctx.fillRect(a * OVS * cwd, b * OVS * chd, (c - a + 1) * OVS * cwd, (d - b + 1) * OVS * chd); continue; }
+    ctx.fillStyle = cssCol(o.col);
+    for (let i = 0; i < o.s.length; i++) if (o.s[i] !== ' ') ctx.fillText(o.s[i], (o.x + i + .5) * OVS * cwd, (o.y + .5) * OVS * chd);
+  }
+}
+
+let prev = performance.now(), qual = 0, ema = 16, qT = 0;
+function frame(now) {
+  const raw = now - prev, dt = Math.min(0.05, raw / 1000); prev = now;
+  ema += (Math.min(raw, 120) - ema) * .05; qT += raw; if (qT > 2500 && ema > 27 && qual < 2) { qual++; qT = 0; } else if (qT > 2500) qT = 0;
+  update(dt); render(); requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+window.__g = { get s() { return { state, phi, spd, lives, steps: steps(), barrels, armors } }, set: o => Object.assign(window, o), start, hurt, setPhi: v => { phi = v; maxPhi = Math.max(maxPhi, v); }, setVKey: v => { vKey = v; } };
+</script>
+</body>
+</html>
