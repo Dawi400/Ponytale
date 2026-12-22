@@ -38,12 +38,12 @@ const K = {
 // Prinzip: Szene und Figuren werden als echte Vektorgrafik gezeichnet, danach wandelt ein ASCII-Filter
 // jede Ebene mit eigenem Zeichenraster um. Figuren tragen ihr Raster mit sich, Zeichen überlagern sich leicht.
 const cv = document.getElementById('c'), ctx = cv.getContext('2d');
-const SCENE = document.createElement('canvas'), SG = SCENE.getContext('2d');
-const SWORD = document.createElement('canvas'), WG = SWORD.getContext('2d');
-const SPR = document.createElement('canvas'), PG = SPR.getContext('2d');
+const SCENE = document.createElement('canvas'), SG = SCENE.getContext('2d', { willReadFrequently: true });
+const SPR = document.createElement('canvas'), PG = SPR.getContext('2d', { willReadFrequently: true });
 SPR.width = 260; SPR.height = 300;
 const SMP = document.createElement('canvas'), SMC = SMP.getContext('2d', { willReadFrequently: true }); SMP.width = 160; SMP.height = 200;
 let WAS, WZ, PAS, PC0, ROWS, CW, CH, FS, FW, FH, DPR, CX = COLS / 2 - 0.5, FY, WP, HP, FONT, GW, GH, gcache = new Map();
+const UNIT = 390 / COLS;     // Zellbreite, für die alle Figuren gezeichnet sind
 const FINE = 1.5, RMP = ' .,:;-~=+*#%@';
 function resize() {
   const iw = innerWidth, ih = innerHeight;
@@ -54,13 +54,14 @@ function resize() {
   const H = ROWS * CH; WP = W; HP = H;
   cv.style.width = W + 'px'; cv.style.height = H + 'px';
   cv.width = Math.round(W * DPR); cv.height = Math.round(H * DPR);
-  SCENE.width = Math.round(W); SCENE.height = Math.round(H); SWORD.width = SCENE.width; SWORD.height = SCENE.height;
+  SCENE.width = Math.round(W); SCENE.height = Math.round(H);
   const fam = 'ui-monospace,"DejaVu Sans Mono",Menlo,Consolas,"Courier New",monospace';
   ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.font = '100px ' + fam;
   const mw = ctx.measureText('M').width / 100;
   FS = CW / mw;                                   // grobe Schrift (HUD)
   FONT = `${FW * 2.05 * DPR}px ${fam}`;  // feine Schrift, leicht überlappend
-  GW = Math.ceil(FW * DPR * 1.6); GH = Math.ceil(FH * DPR * 1.6); gcache.clear(); atCols = 0;
+  GW = Math.ceil(FW * DPR * 1.6); GH = Math.ceil(FH * DPR * 1.6); gcache.clear();
+  FBW = cv.width; FBH = cv.height; FBI = ctx.createImageData(FBW, FBH); FBD = FBI.data; FB32 = new Uint32Array(FBD.buffer);
   ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
   FY = Math.floor(ROWS * 0.78);
   WAS = new Float32Array(COLS); WZ = new Float32Array(COLS); PAS = new Float32Array(COLS); PC0 = new Float32Array(COLS);
@@ -69,21 +70,32 @@ function resize() {
     const s = clamp(dx / RP, -1, 1); PAS[x] = Math.asin(s); PC0[x] = Math.sqrt(1 - s * s);
   }
 }
-let ATL, ATX, atN = 0, atCols = 0;
-function glyph(c, r, g, b) {   // Rückgabe: Index im Atlas (ein Bild für alle Zeichen = schnelles Zeichnen)
-  const q = (r >> 4) << 8 | (g >> 4) << 4 | (b >> 4), key = c.charCodeAt(0) * 4096 + q;
-  let o = gcache.get(key);
-  if (o === undefined) {
-    if (!ATL) { ATL = document.createElement('canvas'); ATX = ATL.getContext('2d'); }
-    if (atCols === 0 || atN >= atCols * 90) { atCols = Math.floor(2048 / GW); ATL.width = atCols * GW; ATL.height = 90 * GH; gcache.clear(); atN = 0; }
-    o = atN++; const x0 = (o % atCols) * GW, y0 = Math.floor(o / atCols) * GH;
-    ATX.font = FONT; ATX.textAlign = 'center'; ATX.textBaseline = 'middle';
-    ATX.fillStyle = `rgb(${(r >> 4) * 17},${(g >> 4) * 17},${(b >> 4) * 17})`;
-    ATX.fillText(c, x0 + GW / 2, y0 + GH / 2 + GH * .04); gcache.set(key, o);
+// Bildpuffer: Zeichen werden direkt als Pixel gemischt (nur ihre belegten Punkte). Tausende drawImage-Aufrufe pro Bild wären viel langsamer.
+let FBI, FBD, FB32, FBW, FBH, OX = 0, OY = 0;     // OX/OY: Wackeln bei Treffern
+function glyph(c) {   // belegte Pixel eines Zeichens als [x, y, Deckung, …]
+  let o = gcache.get(c);
+  if (!o) {
+    const g = document.createElement('canvas'); g.width = GW; g.height = GH; const x = g.getContext('2d', { willReadFrequently: true });
+    x.font = FONT; x.textAlign = 'center'; x.textBaseline = 'middle'; x.fillStyle = '#fff'; x.fillText(c, GW / 2, GH / 2 + GH * .04);
+    const d = x.getImageData(0, 0, GW, GH).data; o = [];
+    for (let j = 0; j < GH; j++) for (let i = 0; i < GW; i++) { const a = d[(j * GW + i) * 4 + 3]; if (a > 20) o.push(i, j, a / 255); }
+    gcache.set(c, o = Float32Array.from(o));
   }
   return o;
 }
-const blitG = (i, x, y) => ctx.drawImage(ATL, (i % atCols) * GW, Math.floor(i / atCols) * GH, GW, GH, x, y, GW, GH);
+function blitG(o, x, y, r, g, b, A) {
+  x = Math.round(x) + OX; y = Math.round(y) + OY; if (x <= -GW || y <= -GH || x >= FBW || y >= FBH) return;
+  for (let n = 0; n < o.length; n += 3) {
+    const X = x + o[n], Y = y + o[n + 1]; if (X < 0 || Y < 0 || X >= FBW || Y >= FBH) continue;
+    const k = (Y * FBW + X) * 4, a = o[n + 2] * A; FBD[k] += (r - FBD[k]) * a; FBD[k + 1] += (g - FBD[k + 1]) * a; FBD[k + 2] += (b - FBD[k + 2]) * a;
+  }
+}
+function blitImg(d, w, sw, sh, dx, dy, k, f, A) {   // Bild (Pixel d, Breite w) um k vergrößert und auf f abgedunkelt einmischen
+  const x0 = Math.round(dx * DPR) + OX, y0 = Math.round(dy * DPR) + OY, q = 1 / (k * DPR), nx = Math.floor(sw / q), ny = Math.floor(sh / q);
+  for (let y = Math.max(0, -y0); y < ny && y + y0 < FBH; y++) { const row = (y * q | 0) * w; for (let x = Math.max(0, -x0); x < nx && x + x0 < FBW; x++) {
+    const i = (row + (x * q | 0)) * 4, a = d[i + 3] / 255 * A; if (!a) continue; const j = ((y + y0) * FBW + x + x0) * 4;
+    FBD[j] += (d[i] * f - FBD[j]) * a; FBD[j + 1] += (d[i + 1] * f - FBD[j + 1]) * a; FBD[j + 2] += (d[i + 2] * f - FBD[j + 2]) * a; } }
+}
 let OV = [];   // Overlay (HUD, Titel) in grober 48-Spalten-Schrift
 const text = (s, x, y, col) => OV.push({ s, x, y, col });
 const ctext = (s, y, col) => text(s, Math.floor((48 - s.length) / 2), y, col);
@@ -95,16 +107,18 @@ const smooth = t => { t = clamp(t, 0, 1); return t * t * (3 - 2 * t); };
 addEventListener('resize', resize); resize();
 
 // ASCII-Filter: src-Canvas (Ausschnitt 0,0,sw,sh) -> Zeichen, platziert bei dx,dy (px, gebrochen erlaubt).
-// o: gain Helligkeit, edge Kantenschwelle (0 = aus), clr dunkler Untergrund, tint/tm Farbmischung, dim Abdunklung
+// o: gain Helligkeit, edge Kantenschwelle (0 = aus), under Helligkeit der Grafik unter den Zeichen (0 = aus), tint/tm Farbmischung, dim Abdunklung
 function ascii(src, sw, sh, dx, dy, o) {
   const sc = o.s || 1, FWs = FW * sc, FHs = FH * sc, nC = Math.ceil(sw / FWs - 1e-6), nR = Math.ceil(sh / FHs - 1e-6);
   if (SMP.width < nC + 2 || SMP.height < nR + 2) { SMP.width = Math.max(SMP.width, nC + 2); SMP.height = Math.max(SMP.height, nR + 2); }
   SMC.clearRect(0, 0, nC, nR); SMC.imageSmoothingEnabled = true; SMC.imageSmoothingQuality = 'high';
-  SMC.drawImage(src, 0, 0, nC * FWs, nR * FHs, 0, 0, nC, nR);
+  SMC.drawImage(src, 0, 0, nC * FWs / (o.k || 1), nR * FHs / (o.k || 1), 0, 0, nC, nR);
   const d = SMC.getImageData(0, 0, nC, nR).data, V = new Float32Array(nC * nR), A = o.alpha == null ? 1 : o.alpha;
   for (let i = 0; i < nC * nR; i++) { const k = i * 4, a = d[k + 3] / 255; V[i] = Math.max(o.floor && a > .5 ? o.floor : 0, (.3 * d[k] + .6 * d[k + 1] + .1 * d[k + 2]) / 255) * (.25 + .75 * a) * (a > .12 ? 1 : 0); }
   const g = o.gain || 1, dim = o.dim == null ? 1 : o.dim, tr = o.tint >> 16 & 255, tg = o.tint >> 8 & 255, tb = o.tint & 255, tm = o.tm || 0;
-  ctx.globalAlpha = A;
+  if (o.under) {   // abgedunkelte Grafik glatt unter die Zeichen legen: Formen bleiben lesbar, Umrisse werden nicht blockig
+    const k = o.k || 1; blitImg(src === MODEL ? MD : src.getContext('2d').getImageData(0, 0, src.width, src.height).data, src.width, sw / k, sh / k, dx, dy, k, o.under, A);
+  }
   const rx = Math.round(dx * DPR), ry = Math.round(dy * DPR), fw = FWs * DPR, fh = FHs * DPR;
   for (let j = 0; j < nR; j++) for (let i = 0; i < nC; i++) {
     const n = j * nC + i, k = n * 4, a = d[k + 3]; if (a < 30) continue;
@@ -117,10 +131,8 @@ function ascii(src, sw, sh, dx, dy, o) {
     let r = d[k] * 1.5 * dim, gg = d[k + 1] * 1.5 * dim, b = d[k + 2] * 1.5 * dim;
     if (tm) { r = r * (1 - tm) + tr * tm * dim; gg = gg * (1 - tm) + tg * tm * dim; b = b * (1 - tm) + tb * tm * dim; }
     const X = rx + Math.round(i * fw), Y = ry + Math.round(j * fh);
-    if (o.clr && a > 70) { ctx.fillStyle = 'rgba(7,5,3,.92)'; ctx.fillRect(X, Y, Math.ceil(fw), Math.ceil(fh)); }
-    blitG(glyph(c, Math.min(255, r) | 0, Math.min(255, gg) | 0, Math.min(255, b) | 0), X - (GW - fw) / 2, Y - (GH - fh) / 2);
+    blitG(glyph(c), X - (GW - fw) / 2, Y - (GH - fh) / 2, Math.min(255, r), Math.min(255, gg), Math.min(255, b), A);
   }
-  ctx.globalAlpha = 1;
 }
 // ───────────────────────── Spielzustand ─────────────────────────
 let state = 'title', phi = 0, ph = 0, spd = BASE, maxPhi = 0, lives = 3, invuln = 0, kb = 0, flash = 0, shake = 0;
@@ -201,38 +213,121 @@ function heroGfx(g, t, c, s, blink) {
   g.restore();
 }
 
-// Rüstung: schaut nach links (Stichrichtung), Füße bei (0,0), ~125 px hoch
-function knightGfx(g, awake, warn, p, arm) {  // arm: 0 unten, 1 erhoben, 2 gestreckt
-  g.save(); g.lineCap = 'round'; g.lineJoin = 'round';
-  const st = (x0, x1) => lin(g, x0, 0, x1, 0, '#4a525e', '#d6dde6');
-  g.fillStyle = st(-22, 22); g.fillRect(-18, -52, 15, 52); g.fillRect(3, -52, 15, 52);
-  g.fillStyle = '#2c313a'; g.fillRect(-18, -34, 15, 3); g.fillRect(3, -34, 15, 3); g.fillRect(-20, -4, 19, 4); g.fillRect(1, -4, 19, 4);
-  g.fillStyle = '#e0e6ee'; g.beginPath(); g.arc(-10, -30, 7, 0, 7); g.arc(10, -30, 7, 0, 7); g.fill();       // Knie
-  g.fillStyle = st(-28, 28); g.beginPath(); g.moveTo(-24, -92); g.lineTo(24, -92); g.lineTo(17, -52); g.lineTo(-17, -52); g.closePath(); g.fill();
-  g.fillStyle = '#2c313a'; g.fillRect(-18, -58, 36, 5); g.fillStyle = '#c9a23a'; g.fillRect(-4, -59, 8, 7);
-  g.strokeStyle = 'rgba(30,34,44,.6)'; g.lineWidth = 1.5; g.beginPath(); g.moveTo(0, -90); g.lineTo(0, -60); g.moveTo(-14, -78); g.lineTo(14, -78); g.stroke();
-  g.fillStyle = lin(g, -14, -100, 14, -100, '#aab2bd', '#e8edf3'); g.beginPath(); g.arc(-25, -90, 12, 0, 7); g.arc(25, -90, 12, 0, 7); g.fill();   // Schulterpanzer
-  // Arm (Schwertarm vorne = links)
-  const ang = arm === 2 ? Math.PI : arm === 1 ? 4.0 : 2.0, ax = -25 + Math.cos(ang) * 26, ay = -90 - Math.sin(ang) * 26 * (arm === 2 ? 0 : 1) + (arm === 2 ? 4 : 0);
-  g.strokeStyle = '#9aa3ae'; g.lineWidth = 10; g.beginPath(); g.moveTo(-25, -88); g.lineTo(arm === 2 ? -52 : arm === 1 ? -44 : -34, arm === 2 ? -88 : arm === 1 ? -116 : -62); g.stroke();
-  g.fillStyle = '#d8dee6'; g.beginPath(); g.arc(arm === 2 ? -54 : arm === 1 ? -45 : -35, arm === 2 ? -88 : arm === 1 ? -118 : -60, 6, 0, 7); g.fill();
-  g.strokeStyle = '#7d8792'; g.lineWidth = 9; g.beginPath(); g.moveTo(25, -88); g.lineTo(32, -60); g.stroke();
-  // Helm
-  g.fillStyle = lin(g, -16, 0, 16, 0, '#4a525e', '#e6ebf2'); g.beginPath(); g.arc(0, -108, 17, Math.PI, 0); g.lineTo(17, -96); g.lineTo(-17, -96); g.closePath(); g.fill();
-  g.fillStyle = '#12151a'; g.fillRect(-16, -111, 20, 7);
-  g.fillStyle = awake ? '#ff3a2a' : '#2a2e34'; g.fillRect(-14, -110, 6, 4); g.fillRect(-4, -110, 6, 4);
-  if (awake) { const gl = g.createRadialGradient(-6, -108, 1, -6, -108, 22); gl.addColorStop(0, 'rgba(255,60,40,.65)'); gl.addColorStop(1, 'rgba(255,60,40,0)'); g.fillStyle = gl; g.fillRect(-30, -130, 50, 40); }
-  g.fillStyle = '#b02820'; g.beginPath(); g.moveTo(-2, -124); g.bezierCurveTo(10, -140, 26, -128, 22, -112); g.lineTo(14, -118); g.bezierCurveTo(14, -128, 6, -128, 2, -122); g.closePath(); g.fill();
-  g.restore();
+// ───────────────────────── 3D-Modelle (Ritter, Fass) ─────────────────────────
+// Kleiner Software-Renderer mit Tiefenpuffer: die Modelle drehen sich um ihre eigene Achse, passend zum Standort auf der Wendeltreppe.
+// Modellachsen: x seitlich, y hoch, z = Blickrichtung (Ritter) bzw. Fassachse. Einheit = px bei 390 px Breite.
+const MW = 270, MH = 300, MX = 135, MY = 245, PT = .34;      // Bildgröße, Fußpunkt, Draufsicht
+const MODEL = document.createElement('canvas'), MG = MODEL.getContext('2d', { willReadFrequently: true }); MODEL.width = MW; MODEL.height = MH;
+const MIMG = MG.createImageData(MW, MH), MD = MIMG.data, MZ = new Float32Array(MW * MH), MP = new Uint8Array(MW * MH);
+let mC = 1, mS = 0, mLean = 0, mPart = 0;
+function m3begin(yaw, lean) { mC = Math.cos(yaw); mS = Math.sin(yaw); mLean = lean || 0; mPart = 0; MD.fill(0); MZ.fill(-1e9); MP.fill(0); }
+const m3pt = p => { const z = p[2] + p[1] * mLean; return [p[0] * mC + z * mS, p[1], -p[0] * mS + z * mC]; };
+// Material: c Farbe, m Metallglanz 0..1, e Eigenleuchten 0..1
+function m3tri(A, B, C, mat) {
+  const ax = MX + A[0], ay = MY - A[1] + A[2] * PT, bx = MX + B[0], by = MY - B[1] + B[2] * PT, cx = MX + C[0], cy = MY - C[1] + C[2] * PT;
+  const ar = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax); if (Math.abs(ar) < .01) return;
+  const ux = B[0] - A[0], uy = B[1] - A[1], uz = B[2] - A[2], vx = C[0] - A[0], vy = C[1] - A[1], vz = C[2] - A[2];
+  let nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx; const nl = Math.hypot(nx, ny, nz) || 1; nx /= nl; ny /= nl; nz /= nl;
+  if (ny * PT + nz < 0) { nx = -nx; ny = -ny; nz = -nz; }
+  const dif = Math.max(0, -.46 * nx + .62 * ny + .63 * nz), sp = Math.pow(Math.max(0, -.27 * nx + .5 * ny + .82 * nz), 14) * mat.m;
+  const f = mat.e + (1 - mat.e) * (.2 + .82 * dif), s = sp * 120, r = Math.min(255, (mat.c >> 16 & 255) * f + s), g = Math.min(255, (mat.c >> 8 & 255) * f + s), b = Math.min(255, (mat.c & 255) * f + s);
+  const da = A[2] + A[1] * PT, db = B[2] + B[1] * PT, dc = C[2] + C[1] * PT;
+  const x0 = Math.max(0, Math.floor(Math.min(ax, bx, cx))), x1 = Math.min(MW - 1, Math.ceil(Math.max(ax, bx, cx))), y0 = Math.max(0, Math.floor(Math.min(ay, by, cy))), y1 = Math.min(MH - 1, Math.ceil(Math.max(ay, by, cy)));
+  for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
+    const w1 = ((x - ax) * (cy - ay) - (y - ay) * (cx - ax)) / ar, w2 = ((bx - ax) * (y - ay) - (by - ay) * (x - ax)) / ar;
+    if (w1 < -.01 || w2 < -.01 || w1 + w2 > 1.01) continue;
+    const z = da + (db - da) * w1 + (dc - da) * w2, i = y * MW + x; if (z <= MZ[i]) continue;
+    MZ[i] = z; MP[i] = mPart; const k = i * 4; MD[k] = r; MD[k + 1] = g; MD[k + 2] = b; MD[k + 3] = 255;
+  }
 }
-
-function barrelGfx(g, rot) {  // Fass von der Stirnseite, rollt: Radius 40 px, Mittelpunkt (0,-40)
-  const r = 40; g.save(); g.translate(0, -r); g.rotate(rot);
-  g.fillStyle = lin(g, -r, -r, r, r, '#c88a42', '#6a3e16'); g.beginPath(); g.arc(0, 0, r, 0, 7); g.fill();
-  g.strokeStyle = 'rgba(40,22,8,.7)'; g.lineWidth = 2; for (let k = -3; k <= 3; k++) { g.beginPath(); g.moveTo(k * 10, -Math.sqrt(Math.max(0, r * r - k * k * 100)) + 3); g.lineTo(k * 10, Math.sqrt(Math.max(0, r * r - k * k * 100)) - 3); g.stroke(); }
-  g.strokeStyle = '#80868e'; g.lineWidth = 5; g.beginPath(); g.arc(0, 0, r - 2.5, 0, 7); g.stroke();
-  g.lineWidth = 4; g.beginPath(); g.arc(0, 0, r * .55, 0, 7); g.stroke();
-  g.fillStyle = '#e3b84a'; g.beginPath(); g.arc(0, 0, 5, 0, 7); g.fill(); g.restore();
+const m3quad = (a, b, c, d, mat) => { m3tri(a, b, c, mat); m3tri(a, c, d, mat); };
+// Schlauch entlang path [[x,y,z,a,b],…]: elliptische Ringe, a quer (Richtung ref), b senkrecht dazu
+function tube(path, seg, mat, ref) {
+  mPart++; let prev = null;
+  for (let i = 0; i < path.length; i++) {
+    const p = path[i], q0 = path[Math.max(0, i - 1)], q1 = path[Math.min(path.length - 1, i + 1)];
+    let tx = q1[0] - q0[0], ty = q1[1] - q0[1], tz = q1[2] - q0[2]; const tl = Math.hypot(tx, ty, tz) || 1; tx /= tl; ty /= tl; tz /= tl;
+    const R0_ = ref || [1, 0, 0], dt = R0_[0] * tx + R0_[1] * ty + R0_[2] * tz; let ux = R0_[0] - tx * dt, uy = R0_[1] - ty * dt, uz = R0_[2] - tz * dt; const ul = Math.hypot(ux, uy, uz) || 1; ux /= ul; uy /= ul; uz /= ul;
+    const vx = ty * uz - tz * uy, vy = tz * ux - tx * uz, vz = tx * uy - ty * ux, ring = [];
+    for (let j = 0; j < seg; j++) { const an = j / seg * TAU, ca = Math.cos(an) * p[3], sa = Math.sin(an) * p[4]; ring.push(m3pt([p[0] + ux * ca + vx * sa, p[1] + uy * ca + vy * sa, p[2] + uz * ca + vz * sa])); }
+    if (prev) for (let j = 0; j < seg; j++) { const k = (j + 1) % seg; m3quad(prev[j], prev[k], ring[k], ring[j], typeof mat === 'function' ? mat(i - 1, j) : mat); }
+    prev = ring;
+  }
+}
+function ball(x, y, z, rx, ry, rz, mat, seg) { const p = []; for (let i = 0; i <= 6; i++) { const t = -Math.PI / 2 + i / 6 * Math.PI, c = Math.max(.02, Math.cos(t)); p.push([x, y + Math.sin(t) * ry, z, rx * c, rz * c]); } tube(p, seg || 10, mat); }
+function cloth(fn, nu, nv, mat) { mPart++; const P = []; for (let v = 0; v <= nv; v++) { P.push([]); for (let u = 0; u <= nu; u++) P[v].push(m3pt(fn(u / nu, v / nv))); } for (let v = 0; v < nv; v++) for (let u = 0; u < nu; u++) m3quad(P[v][u], P[v][u + 1], P[v + 1][u + 1], P[v + 1][u], mat((u + .5) / nu, (v + .5) / nv)); }
+function m3end() {   // dunkle Trennlinien zwischen Bauteilen, danach in das Canvas
+  for (let y = 2; y < MH - 2; y++) for (let x = 2; x < MW - 2; x++) {
+    const i = y * MW + x, p = MP[i]; if (!p) continue; const z = MZ[i];
+    for (const o of [1, -1, 2, -2, MW, -MW]) if (MP[i + o] && MP[i + o] !== p && MZ[i + o] > z + 1.2) { const k = i * 4; MD[k] *= .3; MD[k + 1] *= .3; MD[k + 2] *= .3; break; }
+  }
+  MG.putImageData(MIMG, 0, 0);
+}
+const STEEL = { c: 0xb9c2cc, m: 1, e: 0 }, STEEL2 = { c: 0x8f99a5, m: .8, e: 0 }, DARK = { c: 0x2a2d35, m: .2, e: 0 }, MAIL = { c: 0x6a2f38, m: .2, e: .1 }, LEATHER = { c: 0x7a5a2c, m: .1, e: .1 }, GOLDM = { c: 0xf0bf4a, m: .8, e: .35 }, LINEN = { c: 0xd8cba8, m: 0, e: .12 }, STRIPE = { c: 0xc03325, m: 0, e: .3 }, PLUME = { c: 0xd8301f, m: .1, e: .35 };
+const mix3 = (a, b, t) => [0, 1, 2].map(i => a[i] + (b[i] - a[i]) * t);
+const BLADE = 78, KOFF = .28;    // Klingenlänge; Ritter steht KOFF rad hinter seiner Stichzone, damit die Spitze ihr Ende trifft
+// yaw 0 = Blick zum Betrachter, -90° = Profil nach links. pose: raise 0..1 (Warnung), stab 0..1; sway bewegt Helmbusch/Tuch
+function knightModel(yaw, raise, stab, awake, sway) {
+  m3begin(yaw, .1 * stab - .04 * raise);
+  for (const s of [-1, 1]) {
+    const x = 12 * s, fz = s > 0 ? 5 + 9 * stab : -4 - 6 * stab;            // Schrittstellung, beim Stich Ausfallschritt
+    tube([[x, 5, fz - 8, 4, 4], [x, 6, fz, 6, 6], [x, 4, fz + 10, 5.5, 4], [x + s, 2, fz + 20, .6, 1]], 8, STEEL);
+    tube([[x, 6, fz, 6, 6], [x, 14, fz, 5.5, 6], [x, 28, fz - 2, 8, 9], [x, 38, fz * .8, 7, 7]], 10, STEEL);
+    tube([[x, 45, fz * .7, 8, 8], [x * .98, 60, fz * .4, 11, 11.5], [x * .9, 76, 0, 11, 12]], 10, i => i ? STEEL2 : STEEL);
+    ball(x, 42, fz * .8 + 3, 9.5, 7.5, 9, STEEL); ball(x + 7 * s, 42, fz * .8 + 1, 4, 5.5, 5, GOLDM, 8);
+    tube([[15 * s, 58, 3, 7, 10], [16 * s, 70, 3, 9, 12], [13 * s, 82, 1, 8, 11]], 10, STEEL2);   // Beintasche
+  }
+  // Rockschöße hinten (lang) und Schurz vorne (kurz), Leinen mit roten Streifen
+  cloth((u, v) => { const a = (u - .5) * 3.3, r = 17 + 11 * v + Math.sin(u * 19 + sway) * 1.8 * v; return [Math.sin(a) * r, 80 - 64 * v - Math.abs(u - .5) * 6 * v, -Math.cos(a) * r * .85 - 3 * v]; }, 16, 10, (u, v) => (v > .78 && v < .9) ? STRIPE : LINEN);
+  cloth((u, v) => [(u - .5) * (19 + 5 * v), 80 - 42 * v, 14 + 4 * v + Math.sin(u * 15 + sway) * 1.5 * v], 10, 9, (u, v) => (v > .66 && v < .78) || v > .89 ? STRIPE : LINEN);
+  // Brustpanzer mit schrägen Platten, Halsberge, Gürtel
+  tube([[0, 82, 0, 16, 12], [0, 90, 0, 17.5, 14], [0, 98, 1, 20, 16.5], [0, 107, 1.5, 22, 17.5], [0, 116, 0, 22, 15.5], [0, 124, -1, 14, 11]], 18, (i, j) => (i + (j >> 1)) % 3 ? STEEL : STEEL2);
+  tube([[0, 79, 0, 17.5, 13.5], [0, 86, 0, 17.5, 13.5]], 16, LEATHER); ball(0, 82.5, 14, 4.5, 4.5, 2.5, GOLDM, 8);
+  tube([[0, 121, -1, 15, 12.5], [0, 127, 0, 11, 11], [0, 132, 0, 9.5, 10]], 14, STEEL);
+  for (const s of [-1, 1]) {
+    ball(25 * s, 116, -1, 13.5, 10, 14, STEEL, 12); tube([[29 * s, 113, -1, 10.5, 12.5], [32 * s, 102, -1, 9, 11]], 10, STEEL2);
+    ball(15 * s, 113, 15, 5.5, 5.5, 3, GOLDM, 8);
+  }
+  // Helm: Glocke, spitzes Visier, Sehschlitz, glühende Augen
+  tube([[0, 129, 0, 8.5, 10], [0, 137, 1, 11, 12.5], [0, 147, 0, 11.5, 13], [0, 155, -1, 9, 10.5], [0, 161, -2, 2, 3]], 14, STEEL);
+  tube([[0, 130, 5, 6, 6], [0, 137, 8, 9, 9], [0, 143, 6, 10, 9]], 12, STEEL2);
+  const arc = (a, y, r) => [Math.sin(a) * r * .92, y, Math.cos(a) * r + .8];
+  cloth((u, v) => arc((u - .5) * 2.5, 151 - 8 * v, 14), 10, 1, () => DARK);
+  if (awake) { const E = { c: 0xff3020, m: 0, e: 1 }; for (const s of [-1, 1]) cloth((u, v) => arc(.5 * s + (u - .5) * .55, 151 - 7 * v, 14.8), 3, 1, () => E); }
+  // Helmbusch weht nach hinten
+  for (const k of [-1, 0, 1]) { const w = Math.sin(sway + k) * 3; tube([[0, 160, -2, 2, 2], [k * 3, 170 - Math.abs(k) * 2, -9, 3.5, 4.5], [k * 6 + w, 169 - Math.abs(k) * 5, -22, 4, 5], [k * 8 + w * 1.6, 158 - Math.abs(k) * 6 + w, -35, .6, 1]], 7, PLUME); }
+  // Arme. Schwertarm (+x) blendet zwischen Ruhe, Ausholen und Stich
+  const pose = (a, b, c) => mix3(mix3(a, b, raise), c, stab);
+  const limb = (S, E, H) => { tube([[...S, 7, 7], [...mix3(S, E, .9), 6, 6]], 9, MAIL); ball(E[0], E[1], E[2], 7.5, 7.5, 7.5, STEEL, 9); tube([[...mix3(E, H, .1), 6, 6], [...mix3(E, H, .7), 5.5, 5.5], [...mix3(E, H, .72), 8, 8], [...H, 5, 5]], 9, STEEL); ball(H[0], H[1], H[2], 5.8, 5.8, 5.8, STEEL2, 8); };
+  limb([-26, 112, 0], [-34, 95, -4 - 8 * stab], [-32, 77, 5 - 16 * stab]);
+  const H = pose([35, 82, 14], [36, 141, -2], [24, 100, 28]), E = pose([36, 97, -4], [43, 119, -12], [33, 104, 8]);
+  limb([26, 112, 0], E, H);
+  let D = pose([.12, -.62, .75], [-.06, .93, .3], [-.1, -.46, .88]); const dl = Math.hypot(...D); D = D.map(v => v / dl);
+  const at = t => [H[0] + D[0] * t, H[1] + D[1] * t, H[2] + D[2] * t], ref = [1, .15, -1], hot = raise > .5 && stab < .1;
+  const BL = { c: hot ? 0xffd9c8 : 0xf4f9ff, m: 1, e: stab > .05 ? 1 : .72 }, BE = { c: hot ? 0xff7a5a : 0xaec4dc, m: 1, e: .6 };
+  tube([[...at(8), 8, 2.8], [...at(20), 7.2, 2.6], [...at(BLADE - 16), 6, 2.2], [...at(BLADE), .3, .3]], 4, (i, j) => j & 1 ? BL : BE, ref);
+  tube([[...at(-10), 2.4, 2.4], [...at(6), 2.4, 2.4]], 6, LEATHER, ref); ball(...at(-11), 3.4, 3.4, 3.4, GOLDM, 6);
+  { const u = 1 / Math.hypot(...ref), t = ref[0] * D[0] + ref[1] * D[1] + ref[2] * D[2], G = ref.map((v, i) => (v - D[i] * t) * u), c = at(7), e = s => [c[0] + G[0] * s, c[1] + G[1] * s, c[2] + G[2] * s];
+    tube([[...e(-17), 3.2, 3.2], [...e(-6), 2.4, 2.4], [...e(6), 2.4, 2.4], [...e(17), 3.2, 3.2]], 6, GOLDM, D); }
+  m3end();
+}
+// Fass: liegender Zylinder mit Bauch; yaw = Winkel auf der Treppe (0 = Stirnseite zum Betrachter), rot = Rollwinkel
+function barrelModel(yaw, rot) {
+  m3begin(yaw); const HL = 38, SEG = 28, WD = [{ c: 0xc98a42, m: .1, e: .05 }, { c: 0x8f531e, m: .1, e: .05 }], HOOP = { c: 0x9aa4b0, m: 1, e: .05 }, LID = [{ c: 0xe0ac62, m: 0, e: .15 }, { c: 0xb87c38, m: 0, e: .15 }];
+  const rad = z => 41 - 12 * (z / HL) * (z / HL), zs = [-38, -33, -28, -19, -14, -5, 5, 14, 19, 28, 33, 38], cs = [];
+  for (let j = 0; j <= SEG; j++) { const a = rot + j / SEG * TAU; cs.push([Math.cos(a), Math.sin(a)]); }
+  const at = (j, r, z) => m3pt([cs[j][0] * r, 41 + cs[j][1] * r, z]);
+  for (let i = 0; i < zs.length - 1; i++) { const zm = Math.abs(zs[i] + zs[i + 1]) / 2, hoop = (zm > 28 && zm < 33) || (zm > 15 && zm < 18), k = hoop ? 1.5 : 0; mPart = hoop ? 2 : 1;
+    for (let j = 0; j < SEG; j++) m3quad(at(j, rad(zs[i]) + k, zs[i]), at(j + 1, rad(zs[i]) + k, zs[i]), at(j + 1, rad(zs[i + 1]) + k, zs[i + 1]), at(j, rad(zs[i + 1]) + k, zs[i + 1]), hoop ? HOOP : WD[(j >> 1) & 1]); }
+  for (const s of [-1, 1]) {
+    mPart = 3 + s; const z = s * (HL - 4), r = rad(HL) - 3, c = Math.cos(rot), n = Math.sin(rot);
+    for (let j = 0; j < SEG; j++) m3quad(at(j, rad(HL), s * HL), at(j + 1, rad(HL), s * HL), at(j + 1, r, z), at(j, r, z), WD[1]);
+    const P = (x, y, zz) => m3pt([x * c - y * n, 41 + x * n + y * c, zz]);      // Deckelbretter und Querriegel rollen mit
+    for (let q = -3; q < 3; q++) { const w = r / 3, xa = q * w, xb = xa + w - 1.3, ya = Math.sqrt(Math.max(0, r * r - xa * xa)), yb = Math.sqrt(Math.max(0, r * r - xb * xb)); m3quad(P(xa, -ya, z), P(xb, -yb, z), P(xb, yb, z), P(xa, ya, z), LID[q & 1]); }
+    mPart = 6 + s; m3quad(P(-r * .93, -4.5, z + s * 2), P(r * .93, -4.5, z + s * 2), P(r * .93, 4.5, z + s * 2), P(-r * .93, 4.5, z + s * 2), { c: 0x6e4218, m: 0, e: .1 });
+    ball(0, 41, z + s * 3, 5, 5, 2, GOLDM, 8);
+  }
+  m3end();
 }
 // ───────────────────────── Grafik: Szene (Vektor) ─────────────────────────
 function courses(g, cols, ang, zc, bw, bh, base, sh0, sh1) { // Mauerwerk spaltenweise, Fugen folgen der Krümmung
@@ -343,56 +438,37 @@ function placeBarrels() {
 }
 // Figur in eigenem Raster: draw(g) zeichnet mit Füßen bei (0,0); (ax,ay) = Fußpunkt auf dem Bildschirm
 function sprite(draw, ax, ay, bw, bh, o) {
-  const nC = Math.ceil(bw / FW), nR = Math.ceil(bh / FH), w = nC * FW, h = nR * FH, pad = 10;
+  const k = CW / UNIT, pad = 10;
   PG.setTransform(1, 0, 0, 1, 0, 0); PG.clearRect(0, 0, SPR.width, SPR.height);
-  PG.save(); PG.translate(w / 2, h - pad); draw(PG); PG.restore();
-  ascii(SPR, w, h, ax - w / 2, ay - (h - pad), o);
+  PG.save(); PG.translate(bw / 2, bh - pad); draw(PG); PG.restore();
+  ascii(SPR, bw * k, bh * k, ax - bw / 2 * k, ay - (bh - pad) * k, Object.assign({ k }, o));
 }
-const SOPT = { floor: .3, gain: 1.8, edge: .3, clr: true };
+const SOPT = { floor: .3, gain: 1.25, edge: .5, under: .55 };
+// 3D-Modell im eigenen Raster; (ax,ay) = Fußpunkt auf dem Bildschirm
+const blitModel = (ax, ay, o) => { const k = CW / UNIT; ascii(MODEL, MW * k, MH * k, ax - MX * k, ay - MY * k, Object.assign({ k }, o)); };
 function drawKnight(ar, front) {
-  proj(ar.a, ARM_R, hS(ar.a)); if (SX < -20 || SX > COLS + 20) return;
+  const d = ar.a + KOFF - phi; proj(ar.a + KOFF, ARM_R, hS(ar.a + KOFF)); if (SX < -20 || SX > COLS + 20 || SY < -4 || SY > ROWS + 30) return;
   const fade = ar.amb ? clamp(ar.vt / .6, 0, 1) : 1; if (fade <= 0) return;
-  const ap = ar.ap, fr = Math.cos(ar.a - phi) >= 0, arm = ap.len > .01 ? 2 : ap.ph === 1 ? 1 : 0;
-  const d = ar.a - phi, sh = front ? 1 : (d < 2.5 ? clamp((2.5 - d) / .8, 0, 1) * .3 * (.6 + .4 * Math.sin(time * 27)) : 0); if (sh <= 0) return;
-  const o = Object.assign({}, SOPT, front ? {} : { tint: 0xa8b4c8, tm: .6, clr: false }, { alpha: fade * sh });
-  sprite(g => { if (!fr) g.scale(-1, 1); knightGfx(g, ap.awake, ap.ph === 1, ap.p || 0, arm); }, PX(SX), PY(SY), 150, 170, o);
+  const sh = front ? 1 : (d < 2.5 ? clamp((2.5 - d) / .8, 0, 1) * .3 * (.6 + .4 * Math.sin(time * 27)) : 0); if (sh <= 0) return;
+  const ap = ar.ap, stab = ap.len / LM, raise = ap.ph === 1 ? smooth(ap.p * 2.5) : ap.ph === 2 ? 1 - stab : 0;
+  // Blick die Treppe hinab: am rechten Rand von vorn, vor der Säule im Profil, danach von hinten
+  knightModel(d - Math.PI / 2, ap.ph === 2 && ar.ct % 2.2 > 1.5 ? 0 : raise, stab, ap.awake, Math.floor(time * 6) * .8);
+  blitModel(PX(SX), PY(SY), Object.assign({}, SOPT, front ? {} : { tint: 0xa8b4c8, tm: .6, under: 0 }, { alpha: fade * sh }));
 }
 function drawBarrel(b, ghost) {
-  if (b.sx == null || b.sx < -20 || b.sx > COLS + 20) return;
-  const o = ghost ? { gain: 1.2, edge: .3, tint: 0xffa050, tm: .75, alpha: .6 } : SOPT;
-  sprite(g => barrelGfx(g, b.rot), PX(b.sx), PY(b.gy - b.hop) + 0 - 0, 100, 96, o);
-}
-function drawSwords() {
-  WG.setTransform(1, 0, 0, 1, 0, 0); WG.clearRect(0, 0, WP, HP); let any = false;
-  for (const ar of armors) {
-    const ap = ar.ap, d = ar.a - phi, fr = Math.cos(d) >= 0; if (!ap.awake || !fr || d < -1.2) continue;
-    const fade = ar.amb ? clamp(ar.vt / .6, 0, 1) : 1; if (fade <= 0) continue; any = true;
-    proj(ar.a, ARM_R, hS(ar.a)); const ax = PX(SX), ay = PY(SY), fw = -1;       // Ritter schaut nach links, Schwert in der Hand
-    const arm = ap.len > .01 ? 2 : ap.ph === 1 ? 1 : 0, hx = ax + fw * (arm === 2 ? 54 : arm === 1 ? 45 : 35), hy = ay - (arm === 2 ? 88 : arm === 1 ? 118 : 60);
-    let tx, ty;
-    if (arm === 2) { proj(ar.a - ap.len, ARM_R + (RM - ARM_R) * Math.min(1, ap.len / .08), hS(ar.a) + 7); tx = PX(SX); ty = hy + (PY(SY) - hy) * .15; }   // gerader Stich bis zur Reichweite
-    else if (arm === 1) { const w = Math.min(1, ap.p * 3); tx = hx + fw * 22 * w; ty = hy - 62 * (.5 + .5 * w); }
-    else { tx = hx + fw * 6; ty = hy + 52; }
-    const dx = tx - hx, dy = ty - hy, len = Math.hypot(dx, dy) || 1, nx = -dy / len, ny = dx / len, w0 = arm === 2 ? 4.5 : 3.5;
-    WG.globalAlpha = fade;
-    WG.fillStyle = arm === 2 ? '#ffffff' : '#c4ccd6'; WG.beginPath();                        // spitz zulaufende Klinge
-    WG.moveTo(hx + nx * w0, hy + ny * w0); WG.lineTo(tx, ty); WG.lineTo(hx - nx * w0, hy - ny * w0); WG.closePath(); WG.fill();
-    WG.strokeStyle = '#5a6470'; WG.lineWidth = 1.5; WG.beginPath(); WG.moveTo(hx, hy); WG.lineTo(tx, ty); WG.stroke();
-    WG.strokeStyle = '#e3b84a'; WG.lineWidth = 3; WG.beginPath(); WG.moveTo(hx + nx * 9, hy + ny * 9); WG.lineTo(hx - nx * 9, hy - ny * 9); WG.stroke();   // Parierstange
-    WG.globalAlpha = 1;
-  }
-  if (any) ascii(SWORD, WP, HP, 0, 0, { gain: 1.5, edge: .25, clr: true });
+  if (b.sx == null || b.sx < -20 || b.sx > COLS + 20 || b.sy < -4) return;
+  barrelModel(b.a - phi, b.rot);
+  blitModel(PX(b.sx), PY(b.sy), ghost ? { gain: 1.2, edge: .3, tint: 0xffa050, tm: .75, alpha: .6 } : SOPT);
 }
 function drawHero() {
   if (invuln > 0 && state === 'play' && Math.floor(time * 14) & 1) return;
   const sN = clamp((spd - BASE) / (VMAX - BASE), 0, 1), blink = (time % 3.6) < 0.14;
-  if (state === 'over') { sprite(g => { g.translate(8, 0); g.rotate(-1.45); heroGfx(g, time, 0, 0, true); }, PX(CX) + 10, PY(FY) + 2, 170, 120, SOPT); return; }
-  sprite(g => { g.scale(1.3, 1.3); heroGfx(g, time, wc % 1, state === 'title' ? 0 : sN, blink); }, PX(CX), PY(FY) + 4, 130, 170, { floor: .3, gain: 2, edge: .26, clr: true });
+  if (state === 'over') { sprite(g => { g.translate(8, 0); g.rotate(-1.45); heroGfx(g, time, 0, 0, true); }, PX(CX) + 10, PY(FY) + 2, 240, 120, SOPT); return; }
+  sprite(g => { g.scale(1.3, 1.3); heroGfx(g, time, wc % 1, state === 'title' ? 0 : sN, blink); }, PX(CX), PY(FY) + 4, 130, 170, { floor: .3, gain: 1.5, edge: .45, under: .55 });
 }
 function drawParticles() {
-  for (const p of parts) { const f = clamp(p.l, 0, 1); ctx.globalAlpha = f; blitG(glyph(p.ch, p.col >> 16 & 255, p.col >> 8 & 255, p.col & 255), Math.round(p.x * CW * DPR), Math.round(p.y * CH * DPR)); }
-  for (const m of motes) { ctx.globalAlpha = .6; blitG(glyph('.', 154, 138, 106), Math.round(m.x * CW * DPR), Math.round(m.y * CH * DPR)); }
-  ctx.globalAlpha = 1;
+  for (const p of parts) blitG(glyph(p.ch), p.x * CW * DPR, p.y * CH * DPR, p.col >> 16 & 255, p.col >> 8 & 255, p.col & 255, clamp(p.l, 0, 1));
+  for (const m of motes) blitG(glyph('.'), m.x * CW * DPR, m.y * CH * DPR, 154, 138, 106, .6);
 }
 // ───────────────────────── Eingabe ─────────────────────────
 let dragging = false, lastX = 0, moves = [], vKey = 0, pend = 0, relV = 0;
@@ -518,7 +594,7 @@ function overlayText() {
     art.forEach((l, i) => ctext(l, 3 + i, K.gold));
     ctext('~ der endlose Aufstieg ~', 9, K.dim);
     ctext('MAUS / FINGER GEDRUECKT HALTEN', 11, K.text);
-    ctext('und WISCHEN = schneller rennen', 12, K.text);
+    ctext('RECHTS = rennen, LINKS = bremsen', 12, K.text);
     // Demo 1: Fass
     const t1 = time % 6, pass = t1 < 3 ? 0 : 1, u = (t1 % 3) / 3, bx = 40 - 34 * u, bh = (pass ? 4.2 : 0.8) * Math.abs(Math.sin(3 * Math.PI * u));
     text('--- 1. FASS ---', 17, 14, K.woodL);
@@ -540,7 +616,7 @@ function overlayText() {
     if (stab) text('<' + '='.repeat(17) + '+', 17, 34, K.steel);
     if (hx < 30) heroT(hx, 33, time);
     ctext(wind ? '1. AUGEN GLUEHEN: gleich sticht sie!' : stab ? '2. STICH! (rote Zone meiden)' : go ? '3. FREI: jetzt schnell durchrennen!' : '...naechste Runde, Zone wartet', 38, wind ? K.blood : stab ? 0xff6a4a : 0x7fe08a);
-    ctext('Tipp: Fassschatten zeigt die Landung,', 41, K.dim); ctext('Umriss leuchtet hinter der Saeule.', 42, K.dim);
+    ctext('Tipp: Schatten zeigt die Landung,', 41, K.dim); ctext('Umriss leuchtet hinter der Saeule.', 42, K.dim);
     ctext('Rekord: ' + best + ' Stufen', 44, K.dim);
     if (Math.floor(time * 2) & 1) ctext('[ KLICKEN ZUM START ]', 45, K.fireH);
   }
@@ -554,19 +630,18 @@ function overlayText() {
 }
 
 function render() {
-  const shx = shake > 0 ? (Math.random() - .5) * 5 : 0, shy = shake > 0 ? (Math.random() - .5) * 5 : 0;
+  OX = shake > 0 ? Math.round((Math.random() - .5) * 5 * DPR) : 0; OY = shake > 0 ? Math.round((Math.random() - .5) * 5 * DPR) : 0;
   placeBarrels(); drawScene(SG);
-  ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.fillStyle = '#060403'; ctx.fillRect(0, 0, cv.width, cv.height);
-  ctx.save(); ctx.translate(shx * DPR, shy * DPR);
+  FB32.fill(0xff030406);
   const dimAll = state === 'play' ? 1 : .6;
   ascii(SCENE, WP, HP, 0, 0, { s: [1.3, 1.6, 2][qual], gain: 1.05, min: 2, edge: .55, dim: dimAll * .85 });
   // hinter der Säule: gedimmt, orange Geisterumriss damit man vorausschauen kann
   for (const b of barrels) if (!b.front) drawBarrel(b, true);
-  for (const ar of armors) if (Math.cos(ar.a - phi) < 0) drawKnight(ar, false);
-  for (const ar of armors) if (Math.cos(ar.a - phi) >= 0) drawKnight(ar, true);
+  for (const ar of armors) if (Math.cos(ar.a + KOFF - phi) < 0) drawKnight(ar, false);
+  for (const ar of armors) if (Math.cos(ar.a + KOFF - phi) >= 0) drawKnight(ar, true);
   for (const b of barrels) if (b.front) drawBarrel(b, false);
-  drawSwords(); drawHero(); drawParticles();
-  ctx.restore();
+  drawHero(); drawParticles();
+  ctx.putImageData(FBI, 0, 0);
   // Randverlauf links/rechts
   const vg = ctx.createLinearGradient(0, 0, cv.width, 0); vg.addColorStop(0, 'rgba(6,4,3,.9)'); vg.addColorStop(.17, 'rgba(6,4,3,0)'); vg.addColorStop(.83, 'rgba(6,4,3,0)'); vg.addColorStop(1, 'rgba(6,4,3,.9)');
   ctx.fillStyle = vg; ctx.fillRect(0, 0, cv.width, cv.height);
